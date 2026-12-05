@@ -29,7 +29,7 @@ example; it is not a prerequisite for the clock examples.
 Each is a complete firmware with its own `main()` and `daisy_executable` target.
 The comments explain input timestamps, foreground ownership, and USB recovery.
 The listener examples add automatic service and counted musical boundaries.
-See the [clock receiver guide](../docs/clock-receiver.md#firmware-examples)
+See the [clock system guide](../docs/clock.md#firmware-examples)
 for LED behavior and build commands. MIDI `MidiClockDriver` and `CvClockDriver`
 inherit the source-neutral `ClockDriver` and compose `PulseSynchronizer`.
 The listener examples use optional `ClockBinding` for port/session plumbing;

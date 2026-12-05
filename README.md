@@ -37,6 +37,8 @@ presets, settings), firmware anatomy, LED animations, etc.
 
 [<img src="https://hermeticmodular.com/og/docs/og-docs-index.jpg" alt="Alchemy SDK Documentation card over a rack of Hermetic Modular Eurorack modules" width="600">](https://hermeticmodular.com/docs)
 
+For clock drivers, listeners, and source failover, see the [clock system guide](docs/clock.md).
+
 ## Beta notice and Community discussion
 
 The Alchemy SDK is in beta.  APIs, surface names, and on-disk preset
