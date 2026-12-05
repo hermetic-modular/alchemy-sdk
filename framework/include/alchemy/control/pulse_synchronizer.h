@@ -1,8 +1,19 @@
-#pragma once
+/**
+ * @file pulse_synchronizer.h
+ * @brief Timestamped pulse acquisition, rate steering, and clock loss.
+ *
+ * One producer enqueues pulses; the timeline owner calls Update before
+ * advancement. No MIDI transport, receiver, or control loop is required.
+ */
 
+#ifndef ALCHEMY_CONTROL_PULSE_SYNCHRONIZER_H
+#define ALCHEMY_CONTROL_PULSE_SYNCHRONIZER_H
+
+#include <cstddef>
 #include <cstdint>
 
 #include "alchemy/control/musical_clock.h"
+#include "alchemy/util/queue.h"
 
 namespace alchemy {
 
@@ -25,6 +36,8 @@ constexpr uint32_t kClockLockPulses        = 3u;
 
 /** Loss factor: × period_est with no pulse ⇒ external clock lost. */
 constexpr float    kClockLossFactor        = 3.0f;
+/** Leave half-range headroom for service delay and future-stamped input. */
+constexpr uint32_t kClockMaxLossTimeoutUs   = 0x3fffffffu;
 
 /** Floor for the glitch-rejection minimum period (µs). */
 constexpr uint32_t kClockMinPeriodFloorUs  = 500u;
@@ -41,14 +54,15 @@ enum class ClockLossPolicy : uint8_t
     Stop      = 2,   ///< Unlock + halt transport via `MusicalClock::Stop`.
 };
 
-// Steers the clock rate from external pulses measured in MusicalClock's microsecond epoch.
-class ClockFollower
+// Standalone timestamped-pulse synchronizer. Update before advancing the
+// borrowed timeline; no MIDI port, hardware, receiver, or loop is required.
+class PulseSynchronizer
 {
   public:
-    explicit ClockFollower(MusicalClock& nco) : nco_(&nco) {}
-
-    /* ── Source selection ───────────────────────────────────────────── */
-
+    explicit PulseSynchronizer(MusicalClock& clock, uint32_t loss_timeout_us = 0u)
+        : clock_(clock), loss_timeout_us_(loss_timeout_us) {}
+    PulseSynchronizer(const PulseSynchronizer&) = delete;
+    PulseSynchronizer& operator=(const PulseSynchronizer&) = delete;
     /** Take over rate steering.  Stops the NCO and zeroes its rate so it
      *  does not free-run at the old internal tempo while waiting for the
      *  first lock. */
@@ -59,7 +73,7 @@ class ClockFollower
     void Disable();
 
     /** True while the follower is enabled (steering the NCO). */
-    bool Enabled() const { return enabled_; }
+    bool Enabled() const { return pulse_enabled_.load(std::memory_order_acquire); }
 
     /** Change the assumed external PPQN.  Must divide the NCO's internal
      *  PPQN so `ticks_per_pulse` stays integer.  Triggers a soft re-lock. */
@@ -70,6 +84,11 @@ class ClockFollower
 
     /** What to do when the external clock disappears (default Freewheel). */
     void SetLossPolicy(ClockLossPolicy p) { loss_policy_ = p; }
+    ClockLossPolicy LossPolicy() const { return loss_policy_; }
+    /** Zero preserves adaptive loss detection. Set only on the owner's context. */
+    bool SetLossTimeoutUs(uint32_t timeout_us);
+    uint32_t LossTimeoutUs() const { return loss_timeout_us_; }
+    bool LossTimeoutValid() const { return loss_timeout_us_ <= kClockMaxLossTimeoutUs; }
 
     /** If true, the NCO transport is auto-`Start()`ed on first lock. */
     void SetAutoStart(bool on) { auto_start_ = on; }
@@ -98,9 +117,16 @@ class ClockFollower
 
     /* ── Advanced retuning ───────────────────────────────────────────── */
 
+    bool Lost() const { return loss_announced_; }
+
     void SetGains(float kp, float ki, float ema_alpha);
 
+  protected:
+    // Borrowed timeline; the caller supplies its lifetime and advancement.
+    MusicalClock& clock_;
+
   private:
+    static constexpr size_t kPulseQueueCapacity = 8u;
     bool   ConsumePulse(uint32_t stamp_us);
     double FracTickAt(uint32_t stamp_us) const;
     void   RecomputeLimits();
@@ -109,12 +135,11 @@ class ClockFollower
     void   DeclareLock(uint32_t stamp_us);
     void   SeedRateFromPeriod();
 
-    MusicalClock* nco_;
-
     /* ── Configuration ──────────────────────────────────────────────── */
-    bool            enabled_     = false;
+    std::atomic<bool> pulse_enabled_{false};
     uint32_t        ext_ppqn_    = kClockExtPpqnDefault;
     ClockLossPolicy loss_policy_ = ClockLossPolicy::Freewheel;
+    uint32_t        loss_timeout_us_ = 0u;
     bool            auto_start_  = false;
 
     /* ── Tuning (mutable so a user can call SetGains at runtime) ─────── */
@@ -122,13 +147,7 @@ class ClockFollower
     float ki_         = kClockPllKi;
     float ema_alpha_  = kClockEmaAlpha;
 
-    // OnPulse owns the head. Update owns the tail.
-    static constexpr uint32_t kPulseRingSize = 8u;
-    static_assert((kPulseRingSize & (kPulseRingSize - 1u)) == 0u,
-                  "free-running ring indices need a power-of-two size");
-    volatile uint32_t pulse_ring_[kPulseRingSize] = {};
-    volatile uint32_t ring_head_ = 0u;
-    volatile uint32_t ring_tail_ = 0u;
+    Queue<uint32_t, kPulseQueueCapacity> pulses_;
 
     /* ── State ──────────────────────────────────────────────────────── */
     bool     locked_            = false;
@@ -147,3 +166,4 @@ class ClockFollower
 };
 
 } // namespace alchemy
+#endif // ALCHEMY_CONTROL_PULSE_SYNCHRONIZER_H

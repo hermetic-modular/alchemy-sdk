@@ -1,3 +1,8 @@
+/**
+ * @file musical_clock.cpp
+ * @brief alchemy::MusicalClock implementation — see musical_clock.h.
+ */
+
 #include "alchemy/control/musical_clock.h"
 
 #include <cassert>
@@ -6,6 +11,10 @@
 namespace alchemy {
 
 namespace {
+
+constexpr double kMinimumSampleRateHz = 1000.0;
+constexpr double kMaximumSampleRateHz = 768000.0;
+constexpr double kPhaseRoundingToleranceTicks = 1e-9;
 
 // A zero period marks a subdivision this PPQN cannot represent.
 inline uint32_t Fire(uint64_t first_tick, uint64_t last_tick, uint32_t period, uint32_t flag)
@@ -19,7 +28,7 @@ inline uint32_t Fire(uint64_t first_tick, uint64_t last_tick, uint32_t period, u
 
 MusicalClock::MusicalClock(uint32_t ppqn, uint8_t beats_per_bar)
 {
-    assert(ppqn > 0u && (ppqn % 24u) == 0u);
+    assert(ppqn > 0u && (ppqn % kClockExtPpqnDefault) == 0u);
     assert(beats_per_bar > 0u);
 
     ppqn_          = ppqn;
@@ -70,7 +79,14 @@ void MusicalClock::Reset() { pending_reset_ = true; pending_seek_ = false; }
 
 void MusicalClock::Seek(uint64_t master_tick)
 {
+    Seek(master_tick, 0.0);
+}
+
+void MusicalClock::Seek(uint64_t master_tick, double fractional_tick)
+{
+    if (!std::isfinite(fractional_tick) || fractional_tick < 0.0 || fractional_tick >= 1.0) return;
     pending_seek_tick_ = master_tick;
+    pending_seek_fraction_ = fractional_tick;
     pending_seek_ = true;
     pending_reset_ = false;
 }
@@ -80,8 +96,8 @@ void MusicalClock::SetBpm(float bpm)
     if (steered_ || !std::isfinite(bpm)) return;
     if (bpm < kClockBpmMin) bpm = kClockBpmMin;
     if (bpm > kClockBpmMax) bpm = kClockBpmMax;
-    ticks_per_us_ = (static_cast<double>(bpm) * static_cast<double>(ppqn_))
-                  / (60.0 * 1e6);
+    SetTicksPerUs((static_cast<double>(bpm) * static_cast<double>(ppqn_))
+                  / kMicrosecondsPerMinute);
 }
 
 void MusicalClock::SetTimeSignature(uint8_t beats_per_bar)
@@ -97,6 +113,102 @@ void MusicalClock::SetTicksPerUs(double tpu)
     if (!std::isfinite(tpu)) return;
     if (tpu < 0.0) tpu = 0.0;
     ticks_per_us_ = tpu;
+    ticks_per_sample_ = tpu * microseconds_per_sample_;
+}
+
+bool MusicalClock::SetSampleRate(double sample_rate)
+{
+    if (!std::isfinite(sample_rate) || sample_rate < kMinimumSampleRateHz
+        || sample_rate > kMaximumSampleRateHz) return false;
+    microseconds_per_sample_ = kMicrosecondsPerSecond / sample_rate;
+    ticks_per_sample_ = ticks_per_us_ * microseconds_per_sample_;
+    return true;
+}
+
+void MusicalClock::AdvanceSamples(uint32_t frames)
+{
+    events_ = pending_ext_events_;
+    pending_ext_events_ = 0u;
+    ApplyDeferredTransport();
+    const uint64_t from = master_tick_;
+    sample_position_ += frames;
+    have_last_us_ = false;
+    if (running_ && microseconds_per_sample_ > 0.0)
+        AdvanceTicks(ticks_per_sample_ * static_cast<double>(frames));
+    Notify(from, events_, 0u, frames, false);
+}
+
+bool MusicalClock::Observe(UpdateObserver observer, void* context)
+{
+    if (!observer || observer_) return false;
+    observer_ = observer;
+    observer_context_ = context;
+    return true;
+}
+
+bool MusicalClock::RemoveObserver(void* context)
+{
+    if (!observer_ || context != observer_context_) return false;
+    observer_ = nullptr;
+    observer_context_ = nullptr;
+    return true;
+}
+
+void MusicalClock::Notify(uint64_t from_tick, uint32_t events, uint32_t time_us,
+                          uint32_t frames, bool timestamp_valid,
+                          uint64_t cycle_ticks, uint64_t advanced_ticks)
+{
+    if (batch_depth_)
+    {
+        if (!have_batched_update_)
+            batched_update_ = {from_tick, master_tick_, events, time_us, frames, timestamp_valid,
+                               cycle_ticks, advanced_ticks};
+        else
+        {
+            batched_update_.to_tick = master_tick_;
+            batched_update_.events |= events;
+            batched_update_.time_us = time_us;
+            batched_update_.frames += frames;
+            batched_update_.timestamp_valid = timestamp_valid;
+        }
+        have_batched_update_ = true;
+        return;
+    }
+    if (observer_)
+        observer_(observer_context_, {from_tick, master_tick_, events, time_us, frames, timestamp_valid,
+                                       cycle_ticks, advanced_ticks});
+}
+
+void MusicalClock::FlushUpdate()
+{
+    if (!have_batched_update_) return;
+    const auto update = batched_update_;
+    have_batched_update_ = false;
+    if (observer_) observer_(observer_context_, update);
+}
+
+void MusicalClock::CommitTransport()
+{
+    events_ = pending_ext_events_;
+    pending_ext_events_ = 0u;
+    ApplyDeferredTransport();
+    Notify(master_tick_, events_, last_us_, 0u, have_last_us_);
+}
+
+void MusicalClock::DiscardPendingTransport()
+{
+    pending_start_ = pending_stop_ = pending_reset_ = pending_seek_ = false;
+    pending_ext_events_ = 0u;
+}
+
+void MusicalClock::ApplyTransport(uint32_t now_us)
+{
+    events_ = pending_ext_events_;
+    pending_ext_events_ = 0u;
+    ApplyDeferredTransport();
+    last_us_ = now_us;
+    have_last_us_ = true;
+    Notify(master_tick_, events_, now_us);
 }
 
 float MusicalClock::BeatPhase() const
@@ -117,14 +229,17 @@ float MusicalClock::BarPhase() const
 float MusicalClock::Bpm() const
 {
     if (ticks_per_us_ <= 0.0 || ppqn_ == 0u) return 0.0f;
-    return static_cast<float>((ticks_per_us_ * 60.0 * 1e6)
+    return static_cast<float>((ticks_per_us_ * kSecondsPerMinute * kMicrosecondsPerSecond)
                               / static_cast<double>(ppqn_));
 }
 
 void MusicalClock::ApplyDeferredTransport()
 {
+    if (pending_reset_ || pending_seek_ ||
+        (have_batched_update_ && batched_update_.cycle_ticks)) FlushUpdate();
     if (pending_reset_)
     {
+        ++position_revision_;
         master_tick_  = 0u;
         frac_tick_    = 0.0;
         bar_          = 0u;
@@ -135,8 +250,10 @@ void MusicalClock::ApplyDeferredTransport()
     }
     if (pending_seek_)
     {
+        ++position_revision_;
+        events_ |= CLK_EV::SEEK;
         SetPosition(pending_seek_tick_);
-        frac_tick_ = 0.0;
+        frac_tick_ = pending_seek_fraction_;
         have_last_us_ = false;
         pending_seek_ = false;
     }
@@ -161,11 +278,13 @@ void MusicalClock::Tick(uint32_t now_us)
     pending_ext_events_ = 0u;
 
     ApplyDeferredTransport();
+    const uint64_t from = master_tick_;
 
     if (!running_ || !have_last_us_)
     {
         last_us_      = now_us;
         have_last_us_ = true;
+        Notify(from, events_, now_us);
         return;
     }
 
@@ -173,9 +292,15 @@ void MusicalClock::Tick(uint32_t now_us)
     last_us_    = now_us;
     if (dt > kClockMaxTickDtUs) dt = kClockMaxTickDtUs;
 
-    const double elapsed = frac_tick_ + ticks_per_us_ * static_cast<double>(dt);
+    AdvanceTicks(ticks_per_us_ * static_cast<double>(dt));
+    Notify(from, events_, now_us);
+}
+
+void MusicalClock::AdvanceTicks(double ticks_to_advance)
+{
+    const double elapsed = frac_tick_ + ticks_to_advance;
     if (elapsed < 1.0) { frac_tick_ = elapsed; return; }
-    if (!(elapsed < 0x1p64)) return;
+    if (!(elapsed < kTickCounterRange)) return;
     const auto ticks = static_cast<uint64_t>(elapsed);
     frac_tick_ = elapsed - static_cast<double>(ticks);
     const uint64_t next = master_tick_ + ticks;
@@ -188,13 +313,40 @@ bool MusicalClock::Synchronize(uint64_t master_tick, uint32_t now_us, double fra
 {
     if (!std::isfinite(frac_tick) || frac_tick < 0.0 || frac_tick >= 1.0
         || master_tick < master_tick_
-        || (master_tick == master_tick_ && frac_tick + 1e-9 < frac_tick_)) return false;
-    if (master_tick > master_tick_)
-        events_ |= SubdivisionEventsBetween(master_tick_ + 1u, master_tick);
+        || (master_tick == master_tick_ && frac_tick + kPhaseRoundingToleranceTicks < frac_tick_)) return false;
+    if (have_batched_update_ && batched_update_.cycle_ticks) FlushUpdate();
+    const uint64_t from = master_tick_;
+    const uint32_t crossed = master_tick > from ? SubdivisionEventsBetween(from + 1u, master_tick) : 0u;
+    events_ |= crossed;
     SetPosition(master_tick);
     frac_tick_ = frac_tick;
     last_us_ = now_us;
     have_last_us_ = true;
+    Notify(from, crossed, now_us);
+    return true;
+}
+
+bool MusicalClock::AdvanceCycle(uint64_t ticks, uint64_t cycle_ticks, uint32_t now_us)
+{
+    if (!cycle_ticks) return false;
+
+    // A cycle wrap is a traversal, not a seek. Flush the preceding linear
+    // range while its snapshot is still current, then publish this traversal.
+    FlushUpdate();
+    const uint64_t from = master_tick_;
+    const uint64_t before = from % cycle_ticks;
+    const uint64_t remainder = ticks % cycle_ticks;
+    const uint64_t to_wrap = cycle_ticks - before;
+    const bool wrapped = ticks >= to_wrap;
+    const uint64_t after = remainder >= to_wrap ? remainder - to_wrap : before + remainder;
+    const uint32_t crossed = wrapped ? SubdivisionEventsBetween(0, 0)
+        : ticks ? SubdivisionEventsBetween(before + 1, after) : 0u;
+    events_ |= crossed;
+    SetPosition(after);
+    frac_tick_ = 0.0;
+    last_us_ = now_us;
+    have_last_us_ = true;
+    Notify(from, crossed, now_us, 0, true, cycle_ticks, ticks);
     return true;
 }
 

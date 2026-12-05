@@ -127,10 +127,20 @@ struct System {
     static void ResetToBootloader(BootloaderMode) {}
     static uint32_t& TickForUnitTest() { static uint32_t tick = 100; return tick; }
     static uint32_t GetTick()      { return TickForUnitTest(); }
-    static uint32_t GetTickFreq()  { return 1000000; }
-    static uint32_t GetNow()       { return 0; }
+    static constexpr uint32_t kTickFrequencyHz = 1000000u;
+    static constexpr uint32_t kMillisecondsPerSecond = 1000u;
+    static uint32_t GetTickFreq()  { return kTickFrequencyHz; }
+    static uint32_t& NowForUnitTest() { static uint32_t now = 0; return now; }
+    static bool& AdvanceDelayForUnitTest() { static bool advance = false; return advance; }
+    static uint32_t GetNow()       { return NowForUnitTest(); }
     static uint32_t GetUs()        { return 0; }
-    static void     Delay(uint32_t) {}
+    static void Delay(uint32_t milliseconds)
+    {
+        // Opt-in deterministic time for tests of the real foreground loop.
+        if (!AdvanceDelayForUnitTest()) return;
+        TickForUnitTest() += milliseconds * (kTickFrequencyHz / kMillisecondsPerSecond);
+        NowForUnitTest() += milliseconds;
+    }
 };
 
 /* ── DaisySeed ────────────────────────────────────────────────────────── */

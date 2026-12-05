@@ -1,4 +1,10 @@
-#pragma once
+/**
+ * @file musical_clock.h
+ * @brief Owned musical timeline with time, sample, and transport updates.
+ */
+
+#ifndef ALCHEMY_CONTROL_MUSICAL_CLOCK_H
+#define ALCHEMY_CONTROL_MUSICAL_CLOCK_H
 
 #include <cstdint>
 
@@ -11,7 +17,7 @@ namespace alchemy {
  *  integer tick. */
 constexpr uint32_t kClockPpqnInternal = 96u;
 
-/** Standard MIDI / Eurorack external clock (used by `ClockFollower`). */
+/** Standard MIDI / Eurorack external clock (used by `ClockDriver`). */
 constexpr uint32_t kClockExtPpqnDefault = 24u;
 
 /** Default beats per bar (4/4). */
@@ -66,16 +72,37 @@ constexpr uint32_t EIGHT_BAR       = 1u << 24;
 /* MIDI clock has its own event bit even when its period matches a triplet. */
 constexpr uint32_t MIDI_CLOCK      = 1u << 25;
 
-/* External-clock state (set by `ClockFollower` via `OrPendingEvent`). */
+/* External-clock state (set by `ClockDriver` via `OrPendingEvent`). */
 constexpr uint32_t EXT_LOCK        = 1u << 26;
 constexpr uint32_t EXT_LOST        = 1u << 27;
+constexpr uint32_t SEEK            = 1u << 28;
 
 } // namespace CLK_EV
+
+struct ClockUpdate
+{
+    uint64_t from_tick;
+    uint64_t to_tick;
+    uint32_t events;
+    uint32_t time_us;
+    uint32_t frames;
+    bool timestamp_valid;
+    uint64_t cycle_ticks = 0;     ///< Zero for ordinary linear updates.
+    uint64_t advanced_ticks = 0;  ///< Travel before modulo; preserves multiple wraps.
+};
 
 // One audio or foreground owner. Transport commands take effect on the next Tick.
 class MusicalClock
 {
   public:
+    /** Units used by timeline rate conversions and external rate steering. */
+    static constexpr double kSecondsPerMinute = 60.0;
+    static constexpr double kMicrosecondsPerSecond = 1000000.0;
+    static constexpr double kSecondsPerMicrosecond = 1.0 / kMicrosecondsPerSecond;
+    static constexpr double kMicrosecondsPerMinute = kSecondsPerMinute * kMicrosecondsPerSecond;
+    /** Exclusive uint64 tick bound, exactly representable as double. */
+    static constexpr double kTickCounterRange = 0x1p64;
+
     /**
      * @param ppqn          Positive multiple of 24. Default 96 represents all
      *                      subdivisions; unrepresentable flags are omitted.
@@ -84,6 +111,8 @@ class MusicalClock
      */
     explicit MusicalClock(uint32_t ppqn          = kClockPpqnInternal,
                           uint8_t  beats_per_bar = kClockBeatsPerBarDefault);
+    MusicalClock(const MusicalClock&) = delete;
+    MusicalClock& operator=(const MusicalClock&) = delete;
 
     /* ── Per-poll integration ────────────────────────────────────────── */
 
@@ -92,10 +121,47 @@ class MusicalClock
      *  TickTimebase or ControlLoop::PollTimeUs(); System::GetUs() wraps early. */
     void Tick(uint32_t now_us);
 
+    /** Configure sample advancement. Invalid rates leave configuration unchanged. */
+    bool SetSampleRate(double sample_rate);
+    /** Advance on the owning audio thread. Do not mix with time-driven Tick. */
+    void AdvanceSamples(uint32_t frames = 1u);
+    /** Apply commands without advancing or temporarily changing the rate. */
+    void ApplyTransport(uint32_t now_us);
+    /** Apply commands without changing the timestamp or sample timebase. */
+    void CommitTransport();
+    /** Retire unapplied commands and external flags at an ownership boundary.
+     *  Retains applied position, transport, rate, and timing state. */
+    void DiscardPendingTransport();
+
+    // Coalesce one owning operation. Explicit seeks/resets flush the prior range
+    // before changing position, so a rewind never looks like counter wrap.
+    class Batch
+    {
+      public:
+        explicit Batch(MusicalClock& clock) : clock_(clock) { ++clock_.batch_depth_; }
+        ~Batch() { if (--clock_.batch_depth_ == 0) clock_.FlushUpdate(); }
+        Batch(const Batch&) = delete;
+        Batch& operator=(const Batch&) = delete;
+      private:
+        MusicalClock& clock_;
+    };
+
+    using UpdateObserver = void (*)(void*, const ClockUpdate&);
+    /** One optional receiver hook. Does not replace an existing owner. */
+    bool Observe(UpdateObserver observer, void* context);
+    bool RemoveObserver(void* context);
+    uint32_t PositionRevision() const { return position_revision_; }
+    uint64_t SamplePosition() const { return sample_position_; }
+
     /** Forward phase correction after Tick has applied deferred transport.
      *  Crossed flags join Events() in bounded time. Rejects backward positions
      *  (apart from rounding tolerance) and fractions outside [0, 1). */
     bool Synchronize(uint64_t master_tick, uint32_t now_us, double frac_tick = 0.0);
+
+    /** Advance through a position cycle without emitting Reset or Seek.
+     *  Apply transport first, as for Synchronize. Wrap travel is published
+     *  separately so subscribers retain their crossed boundaries. */
+    bool AdvanceCycle(uint64_t ticks, uint64_t cycle_ticks, uint32_t now_us);
 
     /* ── Transport (deferred; applied at the top of the next Tick) ───── */
 
@@ -111,6 +177,7 @@ class MusicalClock
 
     /** Deferred position change; preserves transport and emits no subdivision. */
     void Seek(uint64_t master_tick);
+    void Seek(uint64_t master_tick, double fractional_tick);
 
     /* ── Configuration ───────────────────────────────────────────────── */
 
@@ -120,7 +187,7 @@ class MusicalClock
     /** Change the bar length (time-signature numerator). */
     void SetTimeSignature(uint8_t beats_per_bar);
 
-    /* ── Rate-control surface used by ClockFollower ──────────────────── */
+    /* ── Rate-control surface used by ClockDriver ──────────────────── */
 
     /** Nonfinite rates are ignored. Negative rates hold the current position. */
     void SetTicksPerUs(double tpu);
@@ -129,7 +196,7 @@ class MusicalClock
     double TicksPerUs() const { return ticks_per_us_; }
 
     /** Mark the NCO as being steered by an external source (suppresses
-     *  `SetBpm`).  Called by `ClockFollower::Enable` / `Disable`. */
+     *  `SetBpm`).  Used by external rate-steering primitives. */
     void SetSteered(bool on) { steered_ = on; }
 
     /** True iff an external source is currently steering the rate. */
@@ -137,6 +204,8 @@ class MusicalClock
 
     /** Add flags to the next Tick, including follower EXT_LOCK / EXT_LOST. */
     void OrPendingEvent(uint32_t flags) { pending_ext_events_ |= flags; }
+    /** Merge already-published flags for polling, without notifying twice. */
+    void AccumulateEvents(uint32_t flags) { events_ |= flags; }
 
     /* ── Queries ─────────────────────────────────────────────────────── */
 
@@ -170,20 +239,34 @@ class MusicalClock
 
   private:
     void ApplyDeferredTransport();
+    void AdvanceTicks(double ticks);
     void SetPosition(uint64_t tick);
     uint32_t SubdivisionEventsBetween(uint64_t first_tick, uint64_t last_tick) const;
     void RecomputePeriods();
+    void Notify(uint64_t from_tick, uint32_t events, uint32_t time_us,
+                uint32_t frames = 0u, bool timestamp_valid = true,
+                uint64_t cycle_ticks = 0u, uint64_t advanced_ticks = 0u);
+    void FlushUpdate();
 
     /* ── Position / rate ─────────────────────────────────────────────── */
     uint64_t master_tick_   = 0u;
     double   frac_tick_     = 0.0;
     double   ticks_per_us_  = 0.0;
+    double   microseconds_per_sample_ = 0.0;
+    double   ticks_per_sample_ = 0.0;
     uint32_t bar_           = 0u;
     uint32_t beat_in_bar_   = 0u;
     uint32_t tick_in_beat_  = 0u;
     uint32_t events_        = 0u;
     bool     running_       = false;
     bool     steered_       = false;
+    uint32_t position_revision_ = 0;
+    uint64_t sample_position_ = 0;
+    UpdateObserver observer_ = nullptr;
+    void* observer_context_ = nullptr;
+    ClockUpdate batched_update_{};
+    uint32_t batch_depth_ = 0;
+    bool have_batched_update_ = false;
 
     /* ── Configuration ───────────────────────────────────────────────── */
     uint32_t ppqn_          = kClockPpqnInternal;
@@ -199,6 +282,7 @@ class MusicalClock
     bool     pending_reset_     = false;
     bool     pending_seek_      = false;
     uint64_t pending_seek_tick_ = 0u;
+    double pending_seek_fraction_ = 0.0;
     uint32_t pending_ext_events_ = 0u;
 
     /* ── Pre-computed event periods (0 = "not representable at this PPQN") */
@@ -228,3 +312,4 @@ class MusicalClock
 };
 
 } // namespace alchemy
+#endif // ALCHEMY_CONTROL_MUSICAL_CLOCK_H

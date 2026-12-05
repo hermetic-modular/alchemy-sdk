@@ -1,10 +1,10 @@
 /**
- * @file clock_follower_test.cpp
- * @brief Host tests for ClockFollower under fast external clocks and
+ * @file pulse_synchronizer_test.cpp
+ * @brief Host tests for PulseSynchronizer under fast external clocks and
  *        delayed polls: pulse ring, k-pulse PI target, stamp-time phase.
  */
 
-#include "alchemy/control/clock_follower.h"
+#include "alchemy/control/pulse_synchronizer.h"
 #include "alchemy/control/musical_clock.h"
 
 #include <cmath>
@@ -14,7 +14,7 @@ namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                                        \
+#define CHECK(cond)                                                         \
     do {                                                                    \
         if (!(cond))                                                        \
         {                                                                   \
@@ -37,7 +37,7 @@ uint32_t Lcg(uint32_t& s)
 struct Rig
 {
     alchemy::MusicalClock  clock;
-    alchemy::ClockFollower follower{clock};
+    alchemy::PulseSynchronizer follower{clock};
 
     uint32_t now_us     = 0u;
     double   next_pulse = 1000.0;
@@ -184,6 +184,48 @@ void TestGlitchRejected()
 
 int main()
 {
+    {
+        alchemy::MusicalClock clock;
+        alchemy::PulseSynchronizer pulses(clock, 100000u);
+        pulses.Enable();
+        pulses.OnPulse(0xfffffff0u);
+        pulses.Update(0xfffffff0u);
+        pulses.Update(0xfffffff0u + 99999u);
+        CHECK(!pulses.Lost());
+        pulses.Update(0xfffffff0u + 100000u);
+        CHECK(pulses.Lost()); // Explicit timeout also covers first-pulse acquisition.
+        CHECK(!pulses.SetLossTimeoutUs(alchemy::kClockMaxLossTimeoutUs + 1u));
+        CHECK(pulses.LossTimeoutUs() == 100000u);
+        pulses.Disable();
+    }
+    {
+        alchemy::MusicalClock clock;
+        alchemy::PulseSynchronizer pulses(clock, 10000u);
+        pulses.Enable();
+        pulses.OnPulse(1000);
+        pulses.Update(900); // Shared Poll time can precede an arriving ISR stamp.
+        CHECK(!pulses.Lost());
+        pulses.Update(10999);
+        CHECK(!pulses.Lost());
+        pulses.Update(11000);
+        CHECK(pulses.Lost());
+        pulses.Disable();
+    }
+    {
+        alchemy::MusicalClock clock;
+        alchemy::PulseSynchronizer pulses(clock, 100000u);
+        pulses.SetLossPolicy(alchemy::ClockLossPolicy::Stop);
+        pulses.Enable();
+        for (uint32_t t : {1000u, 21000u, 41000u}) {
+            pulses.OnPulse(t); pulses.Update(t); clock.Tick(t);
+        }
+        clock.Start(); clock.Tick(42000);
+        pulses.OnPulse(141000); // A buffered arrival must not hide an expired gap.
+        pulses.Update(141000); clock.Tick(141000);
+        CHECK(!clock.Running());
+        CHECK(clock.Events() & alchemy::CLK_EV::EXT_LOST);
+        pulses.Disable();
+    }
     TestFastClockSlowPolls();
     TestOrderInsensitive();
     TestRingOverflowRelock();

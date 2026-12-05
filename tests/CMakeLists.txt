@@ -29,10 +29,32 @@ target_include_directories(v2_codec_cv_test PRIVATE
 
 add_test(NAME v2_codec_cv COMMAND v2_codec_cv_test)
 
-add_executable(clock_follower_test clock_follower_test.cpp)
-target_link_libraries(clock_follower_test PRIVATE alchemy::primitives)
+add_executable(pulse_synchronizer_test pulse_synchronizer_test.cpp)
+target_link_libraries(pulse_synchronizer_test PRIVATE alchemy::primitives)
 
-add_test(NAME clock_follower COMMAND clock_follower_test)
+add_test(NAME pulse_synchronizer COMMAND pulse_synchronizer_test)
+
+add_executable(clock_receiver_test clock_receiver_test.cpp)
+target_link_libraries(clock_receiver_test PRIVATE alchemy::midi_clock)
+target_compile_options(clock_receiver_test PRIVATE -UNDEBUG -Werror)
+target_compile_definitions(clock_receiver_test PRIVATE ALCHEMY_BOARD_V2=1)
+target_include_directories(clock_receiver_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../hardware/alchemy-lab/v2/include")
+add_test(NAME clock_receiver COMMAND clock_receiver_test)
+
+# Exercise the example's actual policy without its board or USB wiring.
+add_executable(clock_failover_test clock_failover_test.cpp
+    ../examples/clock_failover/source_selection.cpp)
+target_link_libraries(clock_failover_test PRIVATE alchemy::midi_clock)
+target_compile_options(clock_failover_test PRIVATE -UNDEBUG -Werror)
+add_test(NAME clock_failover COMMAND clock_failover_test)
+
+add_executable(clock_transition_test clock_transition_test.cpp)
+target_link_libraries(clock_transition_test PRIVATE alchemy::midi_clock)
+target_compile_options(clock_transition_test PRIVATE -UNDEBUG -Werror)
+foreach(transition cycle batch subscribers cv_recovery)
+    add_test(NAME clock_${transition} COMMAND clock_transition_test ${transition})
+endforeach()
 
 add_executable(tick_timebase_test tick_timebase_test.cpp)
 target_link_libraries(tick_timebase_test PRIVATE alchemy::primitives)

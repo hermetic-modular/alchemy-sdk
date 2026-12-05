@@ -1,5 +1,15 @@
 # MIDI integration
 
+For clock drivers, transport, subscriptions, ownership, and migration, see the
+[clock system guide](clock.md).
+
+## USB MIDI integration
+
+For Note On/Off and CC input, start with the separate
+[`midi_notes_cc.cpp`](../examples/midi_notes_cc/midi_notes_cc.cpp) example.
+Any Note On/Off flashes B1; any CC number and value flashes B2, on any MIDI
+channel. A zero CC value remains visible because the LED shows activity.
+
 MIDI is optional: link `alchemy::midi_daisy` for transport and
 `alchemy::midi_clock` when following clock. HostLink and MIDI share one composite
 USB device; default startup works in either order. To choose the shared USB name
@@ -63,21 +73,16 @@ call `Dispatcher::Poll` after servicing the ports. Subscribe an audio queue as a
 before polling that port. The dispatcher delivers the old source's reset before
 events from its replacement.
 
-To add clock following and a CC20 mapping, initialize the following components
-with `InitControls` during startup. For each event in `DrainMidi`, also call
-`ProcessControls(e, now)`. After draining the queue, call `midi_clock.Poll(now)`
-once per block, including blocks without MIDI events. Read `parameters.Value(1)`
-to get the modulated parameter.
+To add a CC20 mapping, initialize these components with `InitControls` during startup.
+For each event in `DrainMidi`, also call `ProcessControls(e)`.
+Read `parameters.Value(1)` to get the modulated parameter.
+For clock following on the same owner, use the [clock guide](clock.md#ownership-and-advancement).
+Do not also attach automatic clock service to an audio-owned timeline.
 
 ```cpp
-#include "alchemy/midi/clock.h"
-
 static ControllerDecoder<16> controllers;
 static Routes<1> routes;
 static ParameterMixer<1, 16> parameters;
-static MusicalClock musical_clock;
-static ClockFollower follower(musical_clock);
-static ClockAdapter midi_clock(follower, musical_clock);
 
 bool InitControls() {
     Route route;
@@ -92,13 +97,11 @@ bool InitControls() {
         && routes.Add(route) && routes.ValidateTargets(parameters);
 }
 
-void ProcessControls(const Event& e, uint32_t now) {
-    if (!midi_clock.Enabled() || e.source != midi_clock.Source()) midi_clock.SelectSource(e.source);
+void ProcessControls(const Event& e) {
     if (e.type == EventType::SystemReset) {
         controllers.Clear();
         parameters.ClearModulation();
     }
-    midi_clock.Process(e, now);
     controllers.Process(e, [](const ControllerMessage& message) {
         if (message.kind == ControllerKind::Disconnect || message.kind == ControllerKind::Reset)
             parameters.ResetSource(message.source, message.channel);

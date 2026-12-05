@@ -13,18 +13,20 @@
 #pragma once
 
 #include <cstdint>
+#include "alchemy/control/poll_service.h"
 
 namespace alchemy {
 
 class ControlLoop;
 
-class HostService
+class HostService : public PollService
 {
   public:
     virtual ~HostService() = default;
 
     /** Called at the loop's inner poll cadence (1 ms by default). */
     virtual void Poll(uint32_t t_ms) = 0;
+    void Service(const PollContext& context) final { Poll(context.time_ms); }
 
     /** Called once, from ControlLoop::Use(*this). */
     virtual void OnAttach(ControlLoop&) {}

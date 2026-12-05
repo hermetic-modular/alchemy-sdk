@@ -220,7 +220,7 @@ default is Latch, the selector default is Return.
 ## Clocked mode
 
 `UseClock(clock_)` supplies a `MusicalClock`. Whether it is internally
-timed or driven by a `ClockFollower` makes no difference to the lock. In
+timed or driven by a `ClockDriver` makes no difference to the lock. In
 **Clocked** mode a finished recording snaps its *loop boundary* to the
 nearest musical duration: record roughly one bar of motion and the loop
 restarts on exactly one bar. Three properties:
@@ -238,7 +238,7 @@ restarts on exactly one bar. Three properties:
   holds its final value, and restarts on the later grid. If the clock
   speeds up, each pass replays only the front of the take.
 - **A stopped transport freezes clocked loops.** Free loops keep
-  running. On signal loss, behavior follows the `ClockFollower` loss
+  running. On signal loss, behavior follows the selected driver's loss
   policy.
 
 The take's duration is measured in clock ticks (a stamp at arm, a delta

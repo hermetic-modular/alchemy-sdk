@@ -43,7 +43,11 @@ add_library(alchemy_primitives STATIC
     src/control/cv_router.cpp
     src/control/clock_pll.cpp
     src/control/musical_clock.cpp
-    src/control/clock_follower.cpp
+    src/control/clock_source.cpp
+    src/control/clock_driver.cpp
+    src/control/clock_events.cpp
+    src/control/cv_clock.cpp
+    src/control/pulse_synchronizer.cpp
     src/control/cv_edge.cpp
     src/control/param_lock_manager.cpp
 )
@@ -66,9 +70,9 @@ elseif(DEFINED ALCHEMY_STUB_DIR)
     target_include_directories(alchemy_primitives PUBLIC "${ALCHEMY_STUB_DIR}")
 endif()
 
-add_library(alchemy_midi_clock INTERFACE)
+add_library(alchemy_midi_clock STATIC src/midi/midi_clock_driver.cpp)
 add_library(alchemy::midi_clock ALIAS alchemy_midi_clock)
-target_link_libraries(alchemy_midi_clock INTERFACE alchemy::midi alchemy::primitives)
+target_link_libraries(alchemy_midi_clock PUBLIC alchemy::midi alchemy::primitives)
 
 if(CMAKE_CROSSCOMPILING)
     target_compile_options(daisy PUBLIC

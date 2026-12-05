@@ -57,7 +57,7 @@ void ControlLoop::Tick()
     for (uint32_t elapsed = 0u; elapsed < frame_ms_; elapsed += poll_ms_)
     {
         hw_->ProcessAllControls();
-        const uint32_t t_ms = now + elapsed;
+        const uint32_t t_ms = daisy::System::GetNow();
 
         for (uint8_t i = 0; i < num_cv_; i++) cv_[i] = hw_->cv[i].Value();
 
@@ -75,9 +75,12 @@ void ControlLoop::Tick()
             buttons_->PollButtons(t_ms, gated,
                                   storage_ ? storage_->ActivePage() : 0u);
         if (storage_) storage_->PollButtons(t_ms, gated);
-        if (host_service_) host_service_->Poll(t_ms);
+        const PollContext context{poll_timebase_.GetSample(), t_ms};
+        services_.Poll(context, PollPhase::Input);
         if (clip_) clip_->Tick(static_cast<float>(poll_ms_));
         if (on_poll_) on_poll_(t_ms);
+        // Intake hooks run first; clock subscribers see this poll's input.
+        services_.Poll(context, PollPhase::Clock);
 
         daisy::System::Delay(poll_ms_);
     }
