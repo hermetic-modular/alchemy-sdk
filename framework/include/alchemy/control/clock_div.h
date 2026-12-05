@@ -2,7 +2,7 @@
  * @file clock_div.h
  * @brief Musical clock-division table for clock-sync delay modes.
  *
- * When a clock source (ClockPll for a tempo number, or ClockFollower /
+ * When a clock source (ClockPll for a tempo number, or ClockDriver /
  * MusicalClock for a phase-aware timeline) has acquired lock, the
  * delay-time pot is reinterpreted as a discrete zone selector across 13
  * musical divisions of the locked quarter-note (index 0 = shortest, 12 =
@@ -65,8 +65,7 @@ inline bool ClockDivIsDotted(uint8_t idx)
  *
  * @param quarter_seconds  Current quarter-note period from the active clock
  *                         source — `ClockPll::QuarterSeconds()`, or
- *                         `60.0f / MusicalClock::Bpm()` /
- *                         `60.0f / ClockFollower::Bpm()`.
+ *                         `60.0f / MusicalClock::Bpm()`.
  * @param min_delay_s      Platform minimum delay time in seconds.
  * @param max_delay_s      Platform maximum delay time in seconds.
  */

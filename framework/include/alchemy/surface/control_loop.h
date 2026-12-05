@@ -32,8 +32,10 @@
  *        buttons.PollButtons       (gated; gestures fire here, and may
  *                                   consume the pager's release)
  *        storage.PollButtons       (gated by settings)
+ *        Input services            (HostService and MIDI intake; never gated)
  *        clip.Tick                 (clip-light detection; never gated)
  *        OnPoll user hook
+ *        Clock services            (after intake; never gated)
  *   2. phys[] snapshot
  *   3. settings.Update             (always runs; B2+B3 enter gesture)
  *      locks.Advance               (always runs; playback survives Settings)
@@ -55,7 +57,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cassert>
 #include "alchemy/control/tick_timebase.h"
+#include "alchemy/control/poll_service.h"
 #include "alchemy/hw/alchemy_lab_layout.h"   /* kNumPots, kNumCvInputs */
 #include "alchemy/led/anims/clip_indicator.h"
 #include "alchemy/led/perf_renderer.h"
@@ -168,10 +172,28 @@ class ControlLoop
      */
     ControlLoop& Use(HostService& h)
     {
-        host_service_ = &h;
-        h.OnAttach(*this);
+        const bool attached = AttachService(h);
+        assert(attached);
+        (void)attached;
         return *this;
     }
+
+    /** Service an optional shared clock in the inner poll, independently of Settings. */
+    ControlLoop& Use(PollService& service)
+    {
+        const bool attached = AttachService(service);
+        assert(attached);
+        (void)attached;
+        return *this;
+    }
+    bool AttachService(PollService& service) { return services_.Attach(service); }
+    bool AttachService(HostService& service)
+    {
+        if (!services_.Attach(service)) return false;
+        service.OnAttach(*this);
+        return true;
+    }
+    bool DetachService(PollService& service) { return services_.Detach(service); }
 
     /* ── Hooks (fluent, optional) ────────────────────────────────────── */
 
@@ -244,7 +266,7 @@ class ControlLoop
     LockSource*    locks_        = nullptr;
     CvSource*      cv_source_    = nullptr;
     Settings*      settings_     = nullptr;
-    HostService*   host_service_ = nullptr;
+    PollServices<> services_;
     ButtonBank*    buttons_      = nullptr;
     ClipIndicator* clip_         = nullptr;
 

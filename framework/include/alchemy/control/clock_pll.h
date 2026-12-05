@@ -4,7 +4,7 @@
  *
  * **For new code that needs a position in the bar, a phase ramp, or
  * click-free synced audio, use `alchemy::MusicalClock` +
- * `alchemy::ClockFollower` (see musical_clock.h / clock_follower.h)
+ * `alchemy::ClockDriver` (see musical_clock.h / clock_driver.h)
  * instead.**  `ClockPll` is retained for modules that only want a tempo
  * number and no musical position.
  *

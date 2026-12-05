@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 
 namespace alchemy {
 
@@ -19,6 +20,9 @@ namespace alchemy {
 class TickTimebase
 {
   public:
+    static constexpr uint32_t kMicrosecondsPerSecond = 1000000u;
+    static constexpr uint32_t kDefaultMaxObservationAgeUs = 2000000u;
+
     struct Sample {
         uint32_t raw_tick = 0u;
         uint32_t time_us = 0u;
@@ -29,12 +33,12 @@ class TickTimebase
 
         /** Convert a recent past observation in this epoch, including fractional phase. */
         bool TimeOf(uint32_t observed_tick, uint32_t& result,
-                    uint32_t max_age_us = 2000000u) const
+                    uint32_t max_age_us = kDefaultMaxObservationAgeUs) const
         {
             if (!Valid()) return false;
             const uint32_t age_ticks = raw_tick - observed_tick;
-            if (age_ticks > 0x7fffffffu) return false;
-            const uint64_t scaled = uint64_t(age_ticks) * 1000000u;
+            if (age_ticks > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) return false;
+            const uint64_t scaled = uint64_t(age_ticks) * kMicrosecondsPerSecond;
             const uint64_t age_us = scaled <= remainder ? 0u
                 : (scaled - remainder + frequency_hz - 1u) / frequency_hz;
             if (age_us > max_age_us) return false;
@@ -64,7 +68,7 @@ class TickTimebase
         last_tick_ = raw_tick;
 
         // Preserve fractional microseconds between updates.
-        const uint64_t scaled = static_cast<uint64_t>(delta) * 1000000u
+        const uint64_t scaled = static_cast<uint64_t>(delta) * kMicrosecondsPerSecond
                               + remainder_;
         now_us_ += static_cast<uint32_t>(scaled / frequency_hz_);
         remainder_ = static_cast<uint32_t>(scaled % frequency_hz_);

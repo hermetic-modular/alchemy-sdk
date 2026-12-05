@@ -4,12 +4,35 @@
 |---|---|---|
 | [`stereo_eq/`](stereo_eq/) | A dual mono three-band EQ built on the full opt-in surface stack. | The framework's full feature set — pagination, presets, param-lock, CV routing, and declarative arc styling — composed into one audible module. |
 | [`kick/`](kick/) | A trigger-driven kick drum: pitch-swept sine body, switchable transient layer, ParamLock-recorded automation. | A synthesis (instrument) module rather than a processor — how ParamLock and LedRender compose with a hand-rolled DSP core and a live signal-driven meter overdraw. |
-| [`clock_sync/`](clock_sync/) | External 24 PPQN clock follower amplitude-modulating an audio passthrough. | Minimal `MusicalClock` + `ClockFollower` wiring for phase-aware tempo sync. |
+| [`clock_sync/`](clock_sync/) | External 24 PPQN gate clock with input, lock, and quarter-note LEDs. | Independent `CvGate` + `PulseSynchronizer` + `MusicalClock` primitives, with visible freewheeling after input loss. No audio or USB. |
+| [`clock_cv/`](clock_cv/) *(V2 only)* | External 0–5 V gate clock on J3, with beat and lock LEDs. | Baseline `CvGate` → `CvClockDriver` → `MusicalClock`, without listeners or audio. |
+| [`clock_midi_basic/`](clock_midi_basic/) *(V2 only)* | USB MIDI clock and transport, with beat and state LEDs. | Existing `MidiClockDriver` serviced directly, without `ClockReceiver` or listeners. |
+| [`clock_midi/`](clock_midi/) *(V2 only)* | USB MIDI clock and transport, with beat and playback-state LEDs. | One timeline, automatic `ClockReceiver` service, and exactly one listener. |
+| [`clock_midi_listeners/`](clock_midi_listeners/) *(V2 only)* | Quarter-note, eighth-note, and transport LEDs from USB MIDI clock. | Three independent filters and callbacks on the same timeline. |
+| [`midi_notes_cc/`](midi_notes_cc/) *(V2 only)* | Note On/Off and any CC activity over USB MIDI, on any channel. | Separate note/controller input example, without a musical clock or listener service. |
 | [`ring_demo/`](ring_demo/) | A stereo tremolo whose rings render the LFO itself: a comet pip on the rate ring, a carved notch + shimmer on the depth ring. | Ring composition — `RingFrame`, `Pip`, `Field`, and the publish-DSP-state pattern for signal-driven animation. |
 | [`v2_cal_test/`](v2_cal_test/) *(V2 only)* | Scope-driven calibration acceptance test: B1 steps all jacks −5..+5 V, B2 toggles calibration on/off, the rings show the target voltage. | The calibrated CV-out API end-to-end, plus the LED panel as a bench instrument. |
 | [`v2_cv_demo/`](v2_cv_demo/) *(V2 only)* | All six jacks auto-cycling ±4 V with cal status on the Seed LED. | The minimal calibrated CV-out wiring — `EnableCvOutput` + `SetVolts` in ~60 lines. |
 | [`diagnostics/`](diagnostics/) | USB messages and live gauges without presets, using the CLI or programmer console. | `Diagnostics`, `Gauge<T>`, and an identity-only `Host`. |
 | [`hostlink/`](hostlink/) *(V2 only)* | A minimal preset-bearing module manageable from the browser over USB CDC. | The HostLink recipe — one `hostlink::Host` declaration + `loop.Use(host)`; the web editor's layout is derived from the declared surfaces, including a custom self-describing component. |
+
+---
+
+## Clock examples — baseline sources, then listeners *(V2 only)*
+
+Start with `clock_cv` or `clock_midi_basic` for the separate source baselines.
+Both use the existing clock primitives and explicitly service the timeline.
+Then compare `clock_midi` and `clock_midi_listeners` for automatic service with
+one listener or multiple listeners. `midi_notes_cc` is a separate note/controller
+example; it is not a prerequisite for the clock examples.
+Each is a complete firmware with its own `main()` and `daisy_executable` target.
+The comments explain input timestamps, foreground ownership, and USB recovery.
+The listener examples add automatic service and counted musical boundaries.
+See the [clock receiver guide](../docs/clock-receiver.md#firmware-examples)
+for LED behavior and build commands. MIDI `MidiClockDriver` and `CvClockDriver`
+inherit the source-neutral `ClockDriver` and compose `PulseSynchronizer`.
+The listener examples use optional `ClockBinding` for port/session plumbing;
+the baseline examples show direct service without that binding.
 
 ---
 

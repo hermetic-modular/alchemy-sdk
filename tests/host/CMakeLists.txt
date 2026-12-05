@@ -22,6 +22,7 @@ add_executable(hostlink_tests
     fs_tests.cpp
     pager_nav_tests.cpp
     param_lock_tests.cpp
+    control_loop_tests.cpp
     ram_diskio.cpp
     "${SDK_ROOT}/framework/src/host_link/host_link.cpp"
     "${SDK_ROOT}/framework/src/host_link/fast_values.cpp"
@@ -36,6 +37,7 @@ add_executable(hostlink_tests
     "${SDK_ROOT}/framework/src/surface/presets.cpp"
     "${SDK_ROOT}/framework/src/surface/preset_gesture_ui.cpp"
     "${SDK_ROOT}/framework/src/surface/virtual_knob.cpp"
+    "${SDK_ROOT}/framework/src/surface/control_loop.cpp"
     "${SDK_ROOT}/framework/src/control/param_lock_manager.cpp"
     "${SDK_ROOT}/framework/src/control/musical_clock.cpp"
     "${SDK_ROOT}/hardware/alchemy-lab/v1/src/ws2812.cpp"

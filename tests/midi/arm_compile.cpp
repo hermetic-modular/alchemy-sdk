@@ -1,7 +1,14 @@
 #include "alchemy/midi.h"
-#include "alchemy/midi/clock.h"
+#include "alchemy/midi/midi_clock_driver.h"
 #include "alchemy/midi/daisy_transport.h"
 #include "alchemy/midi/pager_target.h"
+#include "alchemy/control/clock_receiver.h"
+#include "alchemy/control/cv_clock.h"
+#include "alchemy/surface/control_loop.h"
+#include <type_traits>
+
+static_assert(std::is_base_of<alchemy::ClockDriver, alchemy::midi::MidiClockDriver>::value);
+static_assert(std::is_base_of<alchemy::ClockDriver, alchemy::CvClockDriver>::value);
 
 using namespace alchemy::midi;
 
@@ -19,13 +26,23 @@ template class DaisyUartPort<256>;
 template class DaisyUsbPort<256>;
 template class PagerTargets<32>;
 template class SnapshotExchange<PartConfig>;
+template class alchemy::ClockReceiver<8>;
+
+void CompileClockReceiver(alchemy::ControlLoop& loop, alchemy::ClockReceiver<8>& receiver,
+                          alchemy::MusicalClock& timeline, MidiClockDriver& source)
+{
+    if (!receiver.Init(timeline)) return;
+    receiver.SelectSource(&source, 1);
+    receiver.Subscribe({alchemy::CLK_EV::START, 6, 0}, [](void*, const alchemy::ClockStreamEvent&) {});
+    loop.Use(receiver);
+}
 
 void CompileMidi(NotePart<6, 32, 32, 2>& part, ControllerDecoder<32>& controllers,
                  Routes<32>& routes, ParameterMixer<32, 64>& parameters,
                  DaisyUartPort<256>& uart, DaisyUsbPort<256>& usb,
                  Dispatcher<4, 64>& dispatcher, ActiveSensing<4>& sensing,
                  Ingress<256, 4>& ingress, ControlEdits<32>& edits, Thru<4>& thru,
-                 SnapshotExchange<PartConfig>& snapshots, ClockAdapter& clock,
+                 SnapshotExchange<PartConfig>& snapshots, MidiClockDriver& clock,
                  const Event& event, uint32_t now) {
     part.Process(event, [](const NoteAction&) {});
     controllers.Process(event, [&](const ControllerMessage& message) {

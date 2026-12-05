@@ -46,7 +46,9 @@ template<size_t ByteCapacity = 256> class Receiver {
         const SourceId processing_source = source_;
         const bool valid_timebase = now.Valid() && now.frequency_hz == frequency_;
         if (!valid_timebase) raw_.MarkLost();
-        if (have_poll_ && TimeReached(now_us, last_poll_us_) && now_us - last_poll_us_ > 2000000u && raw_.Size()) raw_.MarkLost();
+        if (have_poll_ && TimeReached(now_us, last_poll_us_)
+            && now_us - last_poll_us_ > TickTimebase::kDefaultMaxObservationAgeUs
+            && raw_.Size()) raw_.MarkLost();
         last_poll_us_ = now_us; have_poll_ = true;
         if (raw_.Lost()) {
             if (!fault_reported_) {
@@ -66,7 +68,8 @@ template<size_t ByteCapacity = 256> class Receiver {
             if (static_cast<int32_t>(now_tick - byte.tick) < 0) {
                 if (!deferred_ || deferred_tick_ != byte.tick) {
                     deferred_ = true; deferred_tick_ = byte.tick; deferred_since_us_ = now_us;
-                } else if (TimeReached(now_us, deferred_since_us_) && now_us - deferred_since_us_ > 2000000u) {
+                } else if (TimeReached(now_us, deferred_since_us_)
+                    && now_us - deferred_since_us_ > TickTimebase::kDefaultMaxObservationAgeUs) {
                     raw_.MarkLost();
                 }
                 break;

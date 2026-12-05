@@ -153,16 +153,13 @@ class CvGate
 {
   public:
     using Config = CvEdge::Config;
+    static constexpr Config kDefaultConfig{0.55f, 0.65f, 0u};
 
     /** Initialise for @p num_channels using gate-appropriate defaults
      *  (`lo=0.55, hi=0.65, debounce_us=0`). */
     void Init(uint8_t num_channels)
     {
-        Config cfg;
-        cfg.lo_threshold = 0.55f;
-        cfg.hi_threshold = 0.65f;
-        cfg.debounce_us  = 0u;
-        edge_.Init(num_channels, cfg);
+        edge_.Init(num_channels, kDefaultConfig);
     }
 
     /** Initialise for @p num_channels with explicit @p cfg. */

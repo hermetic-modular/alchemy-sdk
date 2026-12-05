@@ -1,6 +1,6 @@
 #include "alchemy/control/tick_timebase.h"
 #include "alchemy/control/musical_clock.h"
-#include "alchemy/control/clock_follower.h"
+#include "alchemy/control/pulse_synchronizer.h"
 #include "alchemy/control/cv_edge.h"
 
 #include <cmath>
@@ -104,7 +104,7 @@ void TestMusicalRollover(uint32_t frequency)
 struct ClockRig
 {
     alchemy::MusicalClock clock;
-    alchemy::ClockFollower follower{clock};
+    alchemy::PulseSynchronizer follower{clock};
     alchemy::CvEdge edge;
 
     ClockRig()
@@ -146,6 +146,41 @@ void TestFollowerAndEdges(uint32_t frequency, uint32_t initial_us)
     CHECK(std::fabs(actual.follower.Bpm() - 125.f) < 0.01f);
 }
 
+void TestUnipolarGateClock()
+{
+    alchemy::CvGate gate;
+    alchemy::MusicalClock clock;
+    alchemy::PulseSynchronizer follower(clock);
+    gate.Init(1u);
+    follower.SetAutoStart(true);
+    follower.SetLossPolicy(alchemy::ClockLossPolicy::Stop);
+    follower.Enable(24u);
+
+    unsigned rises = 0u;
+    auto poll = [&](uint32_t ms) {
+        // V2's +/-10 V input span: 0 V = 0.5, +5 V = 0.75.
+        // A 5 ms high every 20 ms is a 125 BPM clock at 24 PPQN.
+        const float cv = ms % 20u < 5u ? 0.75f : 0.5f;
+        gate.Tick(&cv, 1u, ms * 1000u);
+        if (gate.JustRose(0u)) {
+            ++rises;
+            follower.OnPulse(gate.LastRiseUs(0u));
+        }
+        follower.Update(ms * 1000u);
+        clock.Tick(ms * 1000u);
+    };
+    for (uint32_t ms = 0u; ms < 1000u; ++ms) poll(ms);
+    CHECK(rises == 50u); // Must release at 0 V to detect more than one pulse.
+    CHECK(!gate.Level(0u));
+    CHECK(follower.Locked() && clock.Running());
+    CHECK(std::fabs(follower.Bpm() - 125.f) < 0.01f);
+    follower.Update(1100000u);
+    clock.Tick(1100000u);
+    CHECK(!follower.Locked() && !clock.Running());
+    for (uint32_t ms = 1200u; ms < 1400u; ++ms) poll(ms);
+    CHECK(follower.Locked() && clock.Running());
+}
+
 void TestDebounce(uint32_t frequency)
 {
     alchemy::TickTimebase time;
@@ -181,6 +216,7 @@ int main()
     TestConversion(123456789u); // conversion does not assume integer MHz
     TestObservedTimestamps(123456789u);
     TestFractionalSamples();
+    TestUnipolarGateClock();
     if (failures) return 1;
     std::puts("all tick timebase tests passed");
     return 0;

@@ -1,4 +1,4 @@
-#include "alchemy/midi/clock.h"
+#include "alchemy/midi/midi_clock_driver.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -6,6 +6,13 @@
 #include <limits>
 using namespace alchemy;
 using namespace alchemy::midi;
+static bool Arm(alchemy::midi::MidiClockDriver& driver, alchemy::midi::SourceId source)
+{
+    if (!driver.ConfigureSource(source)) return false;
+    driver.Activate();
+    return true;
+}
+
 static double Position(const MusicalClock& clock) {
     return double(clock.MasterTick()) + clock.FracTick();
 }
@@ -22,9 +29,8 @@ static void ExactColdStartAndBatches() {
     for (const auto scenario : cases) {
         const auto ppqn = scenario.ppqn, period = scenario.period;
         MusicalClock regular_clock(ppqn), batch_clock(ppqn);
-        ClockFollower regular_follower(regular_clock), batch_follower(batch_clock);
-        ClockAdapter regular(regular_follower,regular_clock), batch(batch_follower,batch_clock);
-        assert(regular.SelectSource(source) && batch.SelectSource(source));
+        MidiClockDriver regular(regular_clock), batch(batch_clock);
+        assert(Arm(regular, source) && Arm(batch, source));
         regular.Poll(0); batch.Poll(0);
         const auto start = Event::System(EventType::Start,source,1);
         assert(regular.Process(start) && batch.Process(start));
@@ -50,8 +56,8 @@ static void ExactColdStartAndBatches() {
 
 static void TimestampedTransport() {
     const SourceId source{0,1};
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    assert(Arm(adapter, source)); adapter.Poll(0);
     assert(adapter.Process(Event::System(EventType::Start,source,1)));
     uint32_t stamp = 0;
     for (uint32_t i = 0; i <= 24; ++i) {
@@ -77,7 +83,7 @@ static void TimestampedTransport() {
     const double reset_position = clock.TicksPerUs() * 10000;
     assert(adapter.Process(Event::System(EventType::SourceReset,source,stamp + 72499)));
     Near(Position(clock),reset_position); assert(!clock.Running());
-    assert(adapter.SelectSource({0,2}));
+    assert(Arm(adapter, {0,2}));
     assert(adapter.Process(Event::System(EventType::Start,{0,2},stamp + 72500)));
     assert(adapter.Process(Event::System(EventType::TimingClock,{0,2},stamp + 73000)));
     assert(adapter.Process(Event::System(EventType::SystemReset,{0,2},stamp + 74000)));
@@ -87,8 +93,8 @@ static void TimestampedTransport() {
 
 static void LateColdBatch() {
     const SourceId source{0,1};
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    assert(Arm(adapter, source)); adapter.Poll(0);
     assert(adapter.Process(Event::System(EventType::Start,source,1)));
     adapter.Poll(1000 + 24 * 20833 + 100);
     for (uint32_t i = 0; i <= 24; ++i)
@@ -102,8 +108,8 @@ static void LateColdBatch() {
 
 static void LatePulsePhaseRecovery() {
     const SourceId source{0,1};
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    assert(Arm(adapter, source)); adapter.Poll(0);
     assert(adapter.Process(Event::System(EventType::Start,source,1)));
     for (uint32_t i = 0; i < 3; ++i) {
         const uint32_t stamp = 1000 + i * 20833;
@@ -123,9 +129,8 @@ static void LatePulsePhaseRecovery() {
 static void TempoChangesAndJitter() {
     const SourceId source{0,1};
     MusicalClock regular_clock, batch_clock;
-    ClockFollower regular_follower(regular_clock), batch_follower(batch_clock);
-    ClockAdapter regular(regular_follower,regular_clock), batch(batch_follower,batch_clock);
-    assert(regular.SelectSource(source) && batch.SelectSource(source));
+    MidiClockDriver regular(regular_clock), batch(batch_clock);
+    assert(Arm(regular, source) && Arm(batch, source));
     regular.Poll(0); batch.Poll(0);
     assert(regular.Process(Event::System(EventType::Start,source,1)));
     assert(batch.Process(Event::System(EventType::Start,source,1)));
@@ -146,12 +151,12 @@ static void TempoChangesAndJitter() {
     };
     for (unsigned i = 0; i < 48; ++i) pulse(20833);
     for (unsigned i = 0; i < 96; ++i) pulse(41667);
-    Near(regular_follower.Bpm(),60,0.001); Near(batch_follower.Bpm(),60,0.001);
+    Near(regular.Bpm(),60,0.001); Near(batch.Bpm(),60,0.001);
     for (unsigned i = 0; i < 96; ++i) pulse(10000);
-    Near(regular_follower.Bpm(),250,0.01); Near(batch_follower.Bpm(),250,0.01);
+    Near(regular.Bpm(),250,0.01); Near(batch.Bpm(),250,0.01);
     for (unsigned i = 0; i < 192; ++i) pulse(i % 2 ? 16167 : 17167);
-    Near(regular_follower.Bpm(),150,1); Near(batch_follower.Bpm(),150,1);
-    assert(regular_follower.Locked() && batch_follower.Locked());
+    Near(regular.Bpm(),150,1); Near(batch.Bpm(),150,1);
+    assert(regular.Locked() && batch.Locked());
     // The latest source anchor catches up a briefly ahead interpolated phase.
     regular.Poll(stamp + 10000); batch.Poll(stamp + 10000);
     Near(Position(regular_clock),Position(batch_clock));
@@ -161,8 +166,8 @@ static void LossPolicyRecovery() {
     const SourceId source{0,1};
     for (const auto policy : {ClockLossPolicy::Freewheel, ClockLossPolicy::Freeze, ClockLossPolicy::Stop}) {
         for (const auto transport : {TransportPolicy::Follow, TransportPolicy::ClockOnly}) {
-            MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-            assert(adapter.SelectSource(source)); adapter.SetLossPolicy(policy); adapter.SetTransportPolicy(transport);
+            MusicalClock clock; MidiClockDriver adapter(clock);
+            assert(Arm(adapter, source)); adapter.SetLossPolicy(policy); adapter.SetTransportPolicy(transport);
             adapter.Poll(0);
             if (transport == TransportPolicy::Follow)
                 assert(adapter.Process(Event::System(EventType::Start,source,1)));
@@ -171,12 +176,12 @@ static void LossPolicyRecovery() {
                 last = 1000 + i * 20833;
                 assert(adapter.Process(Event::System(EventType::TimingClock,source,last))); adapter.Poll(last);
             }
-            assert(follower.Locked());
+            assert(adapter.Locked());
             unsigned losses = 0;
             for (uint32_t now = last + 1000; now < last + 2000000; now += 1000) {
                 adapter.Poll(now); losses += bool(clock.Events() & CLK_EV::EXT_LOST);
             }
-            assert(losses == 1 && !follower.Locked());
+            assert(losses == 1 && !adapter.Locked());
             const double retained = Position(clock);
             double resumed = 0;
             for (uint32_t i = 0; i < 12; ++i) {
@@ -188,7 +193,7 @@ static void LossPolicyRecovery() {
                 } else if (policy == ClockLossPolicy::Freeze && i < 2) Near(Position(clock),retained);
                 else Near(Position(clock),resumed + i * 4);
             }
-            assert(follower.Locked());
+            assert(adapter.Locked());
             if (policy == ClockLossPolicy::Freewheel) assert(Position(clock) > retained + 43);
             if (policy == ClockLossPolicy::Stop && transport == TransportPolicy::Follow) {
                 const uint32_t next = last + 2000000 + 12 * 20833;
@@ -202,8 +207,8 @@ static void LossPolicyRecovery() {
     }
 
     // Reacquire a slower clock without discarding its new pulse intervals.
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    assert(Arm(adapter, source)); adapter.Poll(0);
     assert(adapter.Process(Event::System(EventType::Start,source,1)));
     uint32_t last = 0;
     for (uint32_t i = 0; i < 24; ++i) {
@@ -219,14 +224,14 @@ static void LossPolicyRecovery() {
         assert(adapter.Process(Event::System(EventType::TimingClock,source,stamp))); adapter.Poll(stamp); poll = stamp;
         if (!i) anchor = Position(clock);
     }
-    assert(follower.Locked()); Near(follower.Bpm(),20,0.001);
+    assert(adapter.Locked()); Near(adapter.Bpm(),20,0.001);
     Near(Position(clock),anchor + 95 * 4);
 }
 
 static void RecoveryTimestamps() {
     SourceId source{0,1};
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0x90000000u);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    assert(Arm(adapter, source)); adapter.Poll(0x90000000u);
     assert(adapter.Process(Event::System(EventType::Start,source,0x90000001u)));
     uint32_t last = 0;
     for (uint32_t i = 0; i < 24; ++i) {
@@ -236,20 +241,20 @@ static void RecoveryTimestamps() {
     auto recovery = Event::System(EventType::SourceReset,source);
     recovery.timestamp_valid = false;
     assert(adapter.Process(recovery)); assert(clock.LastTickUs() == last && !clock.Running());
-    source.session = 2; assert(adapter.SelectSource(source));
+    source.session = 2; assert(Arm(adapter, source));
     assert(adapter.Process(Event::System(EventType::Start,source,last + 1)));
     for (uint32_t i = 0; i < 24; ++i) {
         const uint32_t stamp = last + 1000 + i * 20833;
         assert(adapter.Process(Event::System(EventType::TimingClock,source,stamp))); adapter.Poll(stamp);
     }
-    Near(Position(clock),92); assert(clock.LastTickUs() != 0 && follower.Locked());
+    Near(Position(clock),92); assert(clock.LastTickUs() != 0 && adapter.Locked());
     recovery.source = source;
     const uint32_t resolved = clock.LastTickUs() + 10;
     assert(adapter.Process(recovery,resolved)); assert(clock.LastTickUs() == resolved);
 
-    MusicalClock wrapped_clock; ClockFollower wrapped_follower(wrapped_clock);
-    ClockAdapter wrapped(wrapped_follower,wrapped_clock);
-    assert(wrapped.SelectSource(source)); wrapped.Poll(0xffff0000u);
+    MusicalClock wrapped_clock;
+    MidiClockDriver wrapped(wrapped_clock);
+    assert(Arm(wrapped, source)); wrapped.Poll(0xffff0000u);
     assert(wrapped.Process(Event::System(EventType::Start,source,0xffff0001u)));
     for (uint32_t i = 0; i < 3; ++i) {
         const uint32_t stamp = 0xffff0100u + i * 20833;
@@ -257,14 +262,14 @@ static void RecoveryTimestamps() {
     }
     assert(wrapped.Process(Event::System(EventType::SourceReset,source,0)));
     assert(wrapped_clock.LastTickUs() == 0 && !wrapped_clock.Running());
-    source.session = 3; assert(wrapped.SelectSource(source));
+    source.session = 3; assert(Arm(wrapped, source));
     assert(wrapped.Process(Event::System(EventType::Start,source,1)));
     assert(wrapped.Process(Event::System(EventType::TimingClock,source,1000))); wrapped.Poll(1000);
     assert(wrapped_clock.LastTickUs() == 1000 && wrapped_clock.Running());
 
-    MusicalClock fresh_clock; ClockFollower fresh_follower(fresh_clock);
-    ClockAdapter fresh(fresh_follower,fresh_clock);
-    assert(fresh.SelectSource(source)); recovery.source = source;
+    MusicalClock fresh_clock;
+    MidiClockDriver fresh(fresh_clock);
+    assert(Arm(fresh, source)); recovery.source = source;
     assert(fresh.Process(recovery)); fresh.Poll(0x90000000u);
     assert(fresh_clock.LastTickUs() == 0x90000000u && !fresh_clock.Running());
     auto malformed = Event::System(EventType::Start,source,0); malformed.timestamp_valid = false;
@@ -311,11 +316,11 @@ static void SynchronizationEvents() {
 
 static void SourceAndTransportPolicies() {
     MusicalClock clock;
-    ClockFollower follower(clock);
-    ClockAdapter midi(follower,clock);
+    MidiClockDriver midi(clock);
+    midi.SetSongPositionEnabled(true);
     const SourceId source{0,1};
-    assert(!midi.SelectSource({0,0}));
-    assert(midi.SelectSource(source));
+    assert(!Arm(midi, {0,0}));
+    assert(Arm(midi, source));
     midi.Poll(0);
     assert(!clock.Running());
     assert(!midi.Process(Event::System(EventType::Start,{1,1},1)));
@@ -331,9 +336,9 @@ static void SourceAndTransportPolicies() {
         midi.Poll(stamp);
         if(i==0) assert(clock.Running() && clock.MasterTick()==0 && (clock.Events() & CLK_EV::RESET) && (clock.Events() & CLK_EV::START));
     }
-    assert(follower.Locked());
-    assert(midi.SelectSource(source) && follower.Locked());
-    assert(std::fabs(follower.Bpm()-120)<0.1);
+    assert(midi.Locked());
+    assert(Arm(midi, source) && midi.Locked());
+    assert(std::fabs(midi.Bpm()-120)<0.1);
     midi.Process(Event::System(EventType::Stop,source,1000000)); midi.Poll(1000000);
     assert(!clock.Running());
     midi.Process(Event::System(EventType::SongPosition,source,1001000,17));
@@ -349,15 +354,15 @@ static void SourceAndTransportPolicies() {
     assert(!midi.Process(Event::System(EventType::Stop,source,1003000)));
     midi.Poll(1003000); assert(clock.Running());
     midi.Process(Event::System(EventType::SourceReset,source,1004000)); midi.Poll(1004000);
-    assert(!clock.Running() && !follower.Locked() && midi.Enabled());
+    assert(!clock.Running() && !midi.Locked() && midi.Enabled());
     midi.SetTransportPolicy(TransportPolicy::Follow);
     assert(midi.Process(Event::System(EventType::Start,source,1004100)));
     midi.Poll(1004100);assert(!clock.Running());
     assert(midi.Process(Event::System(EventType::TimingClock,source,1004200)));
     midi.Poll(1004200);assert(clock.Running());
-    assert(midi.SelectSource({0,2}));
+    assert(Arm(midi, {0,2}));
     const SourceId restarted{0,2};
-    assert(!midi.SelectSource({0,1}));
+    assert(!Arm(midi, {0,1}));
     assert(!midi.Process(Event::System(EventType::TimingClock,source,1004300)));
     midi.SetTransportPolicy(TransportPolicy::Follow);
     midi.Process(Event::System(EventType::Start,restarted,1004500));
@@ -368,14 +373,14 @@ static void SourceAndTransportPolicies() {
     assert(!clock.Running());
     midi.Process(Event::System(EventType::TimingClock,restarted,1004700)); midi.Poll(1004700);
     assert(clock.Running());
-    midi.Disable(); assert(!follower.Enabled() && !clock.IsSteered());
+    midi.Deactivate(); assert(!midi.Enabled() && !clock.IsSteered());
     clock.Seek(100); clock.Tick(1005000); assert(clock.MasterTick()==100);
     clock.Seek(200); clock.Reset(); clock.Tick(1006000); assert(clock.MasterTick()==0);
     clock.Reset(); clock.Seek(300); clock.Tick(1007000); assert(clock.MasterTick()==300);
-    MusicalClock fast_clock;ClockFollower fast_follower(fast_clock);ClockAdapter fast(fast_follower,fast_clock);
-    assert(fast.SelectSource(source));fast.Poll(0);
+    MusicalClock fast_clock;MidiClockDriver fast(fast_clock);
+    assert(Arm(fast, source));fast.Poll(0);
     for(unsigned i=0;i<24;++i) {fast.Process(Event::System(EventType::TimingClock,source,100+i*5000));fast.Poll(100+i*5000);}
-    assert(fast_follower.Locked() && !fast_clock.Running() && fast_clock.Bpm()<=kClockBpmMax);
+    assert(fast.Locked() && !fast_clock.Running() && fast_clock.Bpm()<=kClockBpmMax);
     fast.Process(Event::System(EventType::Continue,source,120000));fast.Poll(120000);
     fast.Process(Event::System(EventType::TimingClock,source,120100));fast.Poll(120100);
     assert(fast_clock.Running() && fast_clock.Bpm()<=kClockBpmMax);
@@ -383,8 +388,9 @@ static void SourceAndTransportPolicies() {
 
 static void StoppedTempoAndResetOrdering() {
     const SourceId source{0,1};
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower,clock);
-    assert(adapter.SelectSource(source)); adapter.Poll(0);
+    MusicalClock clock; MidiClockDriver adapter(clock);
+    adapter.SetSongPositionEnabled(true);
+    assert(Arm(adapter, source)); adapter.Poll(0);
     assert(adapter.Process(Event::System(EventType::Start,source,1)));
     uint32_t last = 0;
     for (unsigned i=0;i<24;++i) {
@@ -395,28 +401,28 @@ static void StoppedTempoAndResetOrdering() {
     for (unsigned i=1;i<=24;++i) {
         const uint32_t stamp=last+i*20833;
         assert(adapter.Process(Event::System(EventType::TimingClock,source,stamp))); adapter.Poll(stamp);
-        assert(!clock.Running()); Near(clock.Bpm(),follower.Bpm(),1e-4);
+        assert(!clock.Running()); Near(clock.Bpm(),adapter.Bpm(),1e-4);
     }
     const uint32_t resumed=last+25*20833;
     assert(adapter.Process(Event::System(EventType::Continue,source,resumed-10))); adapter.Poll(resumed-10);
     assert(!clock.Running());
     assert(adapter.Process(Event::System(EventType::TimingClock,source,resumed))); adapter.Poll(resumed);
-    assert(clock.Running()); Near(clock.Bpm(),follower.Bpm(),1e-4);
+    assert(clock.Running()); Near(clock.Bpm(),adapter.Bpm(),1e-4);
     assert(adapter.Process(Event::System(EventType::SongPosition,source,resumed+1,17)));
     assert(adapter.Process(Event::System(EventType::SystemReset,source,resumed+2))); adapter.Poll(resumed+2);
-    assert(!clock.Running() && clock.MasterTick()==0 && !follower.Locked());
+    assert(!clock.Running() && clock.MasterTick()==0 && !adapter.Locked());
     assert(adapter.Process(Event::System(EventType::SongPosition,source,resumed+3,17)));
     assert(adapter.Process(Event::System(EventType::SourceReset,source,resumed+4))); adapter.Poll(resumed+4);
     assert(!clock.Running() && clock.MasterTick()==408 && adapter.Enabled());
 }
 
 static void SourceChangeContinue() {
-    MusicalClock clock; ClockFollower follower(clock); ClockAdapter adapter(follower, clock);
+    MusicalClock clock; MidiClockDriver adapter(clock);
     clock.SetBpm(120); clock.Start(); clock.Tick(0); clock.Tick(1000);
     const double retained = Position(clock);
     uint32_t stamp = 1001;
     for (const SourceId source : {SourceId{0, 1}, SourceId{1, 1}}) {
-        assert(adapter.SelectSource(source));
+        assert(Arm(adapter, source));
         assert(adapter.Process(Event::System(EventType::Continue, source, stamp)));
         assert(adapter.Process(Event::System(EventType::TimingClock, source, stamp + 999)));
         adapter.Poll(stamp + 999);
