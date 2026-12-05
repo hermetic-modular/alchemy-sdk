@@ -42,6 +42,13 @@ target_include_directories(clock_receiver_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../hardware/alchemy-lab/v2/include")
 add_test(NAME clock_receiver COMMAND clock_receiver_test)
 
+# Exercise the example's actual policy without its board or USB wiring.
+add_executable(clock_failover_test clock_failover_test.cpp
+    ../examples/clock_failover/source_selection.cpp)
+target_link_libraries(clock_failover_test PRIVATE alchemy::midi_clock)
+target_compile_options(clock_failover_test PRIVATE -UNDEBUG -Werror)
+add_test(NAME clock_failover COMMAND clock_failover_test)
+
 add_executable(clock_transition_test clock_transition_test.cpp)
 target_link_libraries(clock_transition_test PRIVATE alchemy::midi_clock)
 target_compile_options(clock_transition_test PRIVATE -UNDEBUG -Werror)

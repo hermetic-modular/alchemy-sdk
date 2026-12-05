@@ -71,6 +71,48 @@ For note and controller input, see the separate
 B1 flashes cyan for any Note On and red for any Note Off. Any CC flashes B2
 green, including zero-valued messages. Both indicators accept all MIDI channels.
 
+## Clock source failover
+
+[`clock_failover.cpp`](../examples/clock_failover/clock_failover.cpp) demonstrates
+application-owned source priority with one shared timeline and one listener.
+The example prefers USB MIDI Timing Clock, then a 0–5 V clock on J3, then
+an internal 120 BPM clock. MIDI and CV both use 24 pulses per quarter note.
+A source is present until 500 ms after its last pulse. Higher-priority input
+takes over when it returns. A MIDI session or System Reset clears its presence
+immediately.
+If you change PPQN for slower pulses, increase the timeout to exceed pulse spacing.
+
+The example uses MIDI `ClockOnly` policy: Timing Clock starts playback, while
+Start, Stop, Continue, and SPP do not control it. Stopping transport while MIDI
+clock continues therefore keeps MIDI selected. Use the other MIDI examples to
+study transport-following behavior. The timeout and priority are example policy,
+not defaults imposed by the receiver.
+
+B1 flashes cyan on quarter notes. B2 identifies the selected source: magenta
+for MIDI, green for CV, and blue for internal time. B3 is amber while an external
+source acquires, green while tracking, and red on initialization/service failure.
+Patch high and low gate levels longer than the 1 ms input polling interval.
+
+To check the handoffs, start with no external clocks, add J3 clock, then enable
+USB MIDI clock. Stop MIDI clock pulses to return to CV. Stop CV to return to
+internal time. Restore either input to check priority-based recovery.
+
+Inactive inputs are observed for presence only. The selected driver alone
+processes its input and advances the timeline. External drivers acquire after
+selection; switching retains applied position without a synthetic reset.
+The input hook runs before automatic receiver service on the same foreground
+owner. A separate `CvGate` observes J3 without steering the shared timeline.
+
+The small [selection policy](../examples/clock_failover/source_selection.cpp)
+stays with the example. Its header/CPP pair permits native tests of the actual
+handoff logic without hardware. The example uses direct MIDI intake to observe
+inactive input; it leaves the clock-only `ClockBinding` unchanged.
+
+```sh
+cmake --preset arm
+cmake --build --preset arm --target clock_failover
+```
+
 ## Automatic service
 
 Configure a timeline, initialize the receiver, and attach it to `ControlLoop`.

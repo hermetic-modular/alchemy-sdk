@@ -9,6 +9,7 @@
 | [`clock_midi_basic/`](clock_midi_basic/) *(V2 only)* | USB MIDI clock and transport, with beat and state LEDs. | Existing `MidiClockDriver` serviced directly, without `ClockReceiver` or listeners. |
 | [`clock_midi/`](clock_midi/) *(V2 only)* | USB MIDI clock and transport, with beat and playback-state LEDs. | One timeline, automatic `ClockReceiver` service, and exactly one listener. |
 | [`clock_midi_listeners/`](clock_midi_listeners/) *(V2 only)* | Quarter-note, eighth-note, and transport LEDs from USB MIDI clock. | Three independent filters and callbacks on the same timeline. |
+| [`clock_failover/`](clock_failover/) *(V2 only)* | MIDI, CV, and internal clock with source/status LEDs. | Application-owned priority, loss, and recovery around one selected driver and shared receiver. |
 | [`midi_notes_cc/`](midi_notes_cc/) *(V2 only)* | Note On/Off and any CC activity over USB MIDI, on any channel. | Separate note/controller input example, without a musical clock or listener service. |
 | [`ring_demo/`](ring_demo/) | A stereo tremolo whose rings render the LFO itself: a comet pip on the rate ring, a carved notch + shimmer on the depth ring. | Ring composition — `RingFrame`, `Pip`, `Field`, and the publish-DSP-state pattern for signal-driven animation. |
 | [`v2_cal_test/`](v2_cal_test/) *(V2 only)* | Scope-driven calibration acceptance test: B1 steps all jacks −5..+5 V, B2 toggles calibration on/off, the rings show the target voltage. | The calibrated CV-out API end-to-end, plus the LED panel as a bench instrument. |
@@ -33,6 +34,9 @@ for LED behavior and build commands. MIDI `MidiClockDriver` and `CvClockDriver`
 inherit the source-neutral `ClockDriver` and compose `PulseSynchronizer`.
 The listener examples use optional `ClockBinding` for port/session plumbing;
 the baseline examples show direct service without that binding.
+For multiple inputs, [clock_failover](clock_failover/clock_failover.cpp) shows
+an explicit MIDI → CV → internal policy. Its direct input hook observes pulse
+presence while only the selected driver may advance the shared timeline.
 
 ---
 

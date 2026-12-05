@@ -48,7 +48,9 @@ Start with the [firmware examples](clock-receiver.md#firmware-examples) for
 low-level pulse following, direct MIDI/CV drivers, and single or multiple
 listeners. The [examples index](../examples/README.md) lists build targets.
 
-The supplied sources cover internal time, MIDI, and CV gates. Automatic source
-fallback, audio detection, Link, and cross-context scheduling are outside this
-implementation. Applications retain their own source-selection policy and
-cross-context handoff. `ClockPll` remains available for tempo-only use.
+The supplied sources cover internal time, MIDI, and CV gates. The receiver
+leaves priority and fallback with the application. The
+[failover example](clock-receiver.md#clock-source-failover) demonstrates one
+application policy without adding automatic selection to the receiver.
+Audio detection, Link, and cross-context scheduling remain outside this
+implementation. `ClockPll` remains available for tempo-only use.
