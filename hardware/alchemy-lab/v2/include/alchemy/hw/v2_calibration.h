@@ -7,8 +7,8 @@
  * v2_factory_cal.h, or the standalone `cal_writer` bench firmware) and
  * consumed by the SDK at AlchemyLabV2::Init():
  *
- *   - `CvJack::SetVolts()` inverts the per-jack DAC linear fit so a
- *     requested jack voltage lands within ~10 mV on a calibrated board.
+ *   - CvJack::SetVolts() inverts the per-jack linear fit, then applies
+ *     the optional DAC correction measured on this board.
  *   - `CvJack::Volts()` (analog jacks) applies the per-jack ADC zero +
  *     measured VDDA.
  *
@@ -90,6 +90,66 @@ static_assert(offsetof(V2Calibration, jack)  == 20u,  "layout drift");
 static_assert(offsetof(V2Calibration, crc32) == 116u, "layout drift");
 
 constexpr size_t kV2CalCrcCoveredBytes = offsetof(V2Calibration, crc32);
+
+/* Optional DAC data starts on the next flash page. Firmware that only
+ * knows the 120-byte record continues to read and write it unchanged. */
+constexpr uint32_t kV2DacCorrectionAddr = kV2CalQspiAddr + 256u;
+constexpr uint32_t kV2DacCorrectionMagic = 0x43443241u; // "A2DC" in flash
+
+struct V2CalUid { uint32_t words[3]; };
+V2CalUid V2CalDeviceUid();
+
+struct V2DacCurve
+{
+    static constexpr unsigned first = 512, step = 32, last = 3584;
+    static constexpr unsigned count = (last - first) / step + 1;
+    int8_t adjustment[count]; // Signed sixteenths of a DAC code.
+};
+
+struct V2DacCorrection
+{
+    uint32_t magic;
+    uint16_t version, size;
+    V2CalUid uid;
+    uint32_t base_crc32;
+    uint8_t enabled;  // Bits 0..5 select J3..J8.
+    uint8_t reserved;
+    V2DacCurve curves[kV2CalNumJacks];
+    uint32_t crc32;
+
+    void Seal(const V2Calibration& base, V2CalUid device);
+    bool ValidFor(const V2Calibration& base, V2CalUid device) const;
+    const V2DacCurve* Curve(uint8_t jack) const
+    {
+        return jack < kV2CalNumJacks && (enabled & (1u << jack)) ? &curves[jack] : nullptr;
+    }
+};
+static_assert(V2DacCurve::step * 16 > 255, "Adjacent DAC adjustments must preserve monotonicity");
+static_assert(sizeof(V2DacCorrection) == 612 && offsetof(V2DacCorrection, crc32) == 608,
+              "DAC correction layout changed");
+static_assert(kV2DacCorrectionAddr >= kV2CalQspiAddr + sizeof(V2Calibration)
+              && kV2DacCorrectionAddr + sizeof(V2DacCorrection) <= kV2CalQspiAddr + kV2CalQspiSectorSize,
+              "Calibration records overlap or exceed the sector");
+
+// Shared by calibration verification, SetVolts and StageVolts. Round once,
+// after applying the interpolated correction to the fractional code.
+inline uint16_t V2DacCode(float volts, const V2JackCal& cal, const V2DacCurve* curve)
+{
+    float code = (volts - cal.dac_offset_v) / cal.dac_gain_v_per_code;
+    if (curve && code >= V2DacCurve::first && code < V2DacCurve::last)
+    {
+        const float t = (code - V2DacCurve::first) / V2DacCurve::step;
+        const unsigned k = static_cast<unsigned>(t);
+        const int a = curve->adjustment[k], b = curve->adjustment[k + 1];
+        code += (a + (t - k) * (b - a)) / 16.f;
+    }
+    if (code < 0.f) return 0;
+    if (code > 4095.f) return 4095;
+    return static_cast<uint16_t>(code + 0.5f);
+}
+
+// Missing or invalid correction data leaves all outputs linear.
+bool V2LoadDacCorrection(const V2Calibration& base, V2DacCorrection& out);
 
 /* ── API ─────────────────────────────────────────────────────────────── */
 

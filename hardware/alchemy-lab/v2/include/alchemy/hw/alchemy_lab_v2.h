@@ -193,6 +193,7 @@ class AlchemyLabV2
 
     bool          cal_loaded_ = false;
     V2Calibration cal_{};
+    V2DacCorrection dac_correction_{};
 
     /** MCP4728 writes are all-four-channels; shadow the last value per
      *  channel so per-jack SetVolts doesn't disturb the others. */

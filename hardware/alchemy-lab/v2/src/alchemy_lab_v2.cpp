@@ -14,6 +14,7 @@
 #include "alchemy/hw/v2_factory_cal.h"
 
 #include "ff.h"
+#include "stm32h7xx_hal.h"
 
 namespace alchemy {
 
@@ -21,6 +22,17 @@ AlchemyLabV2* AlchemyLabV2::s_instance_ = nullptr;
 
 /* 20 Hz pot one-pole at the 1 kHz ProcessAllControls() cadence. */
 static constexpr float kPotLpCoeff = 0.1181f; /* 1 - exp(-2π·20/1000) */
+
+void detail::StartControlScan(AlchemyLabV2& hw)
+{
+    daisy::AdcChannelConfig adcCfg[kNumPots + kNumCvInputs];
+    for (uint8_t i = 0; i < kNumPots; i++)
+        adcCfg[i].InitSingle(kPotPins[i]);
+    for (uint8_t i = 0; i < kNumCvInputs; i++)
+        adcCfg[kCvAdcOffset + i].InitSingle(kCvPins[i]);
+    hw.seed.adc.Init(adcCfg, kNumPots + kNumCvInputs);
+    hw.seed.adc.Start();
+}
 
 void AlchemyLabV2::Init(daisy::SaiHandle::Config::SampleRate sample_rate,
                         uint32_t                             block_size)
@@ -33,23 +45,36 @@ void AlchemyLabV2::Init(daisy::SaiHandle::Config::SampleRate sample_rate,
     sample_rate_hz_ = seed.AudioSampleRate();
     block_size_     = seed.AudioBlockSize();
 
+    // With SAI1 and the ADC both on PLL3, starting audio shifts CV readings.
+    // Use the Seed's existing 25 MHz PLL2P output before starting either
+    // ADC path. Leave other clock configurations and both PLLs untouched.
+    if (__HAL_RCC_GET_ADC_SOURCE() == RCC_ADCCLKSOURCE_PLL3
+        && __HAL_RCC_GET_SAI1_SOURCE() == RCC_SAI1CLKSOURCE_PLL3
+        && (RCC->CR & RCC_CR_PLL2RDY)
+        && (RCC->PLLCFGR & RCC_PLLCFGR_DIVP2EN))
+    {
+        PLL2_ClocksTypeDef clocks{};
+        HAL_RCCEx_GetPLL2ClockFreq(&clocks);
+        if (clocks.PLL2_P_Frequency == 25000000u)
+            __HAL_RCC_ADC_CONFIG(RCC_ADCCLKSOURCE_PLL2);
+    }
+
     /* 1b) Factory calibration hook — B1 + B2 held through boot. */
     if (V2FactoryCalRequested())
         V2RunFactoryCalibrationAndReset(*this);
 
     /* 1c) Load the per-board cal record from memory-mapped QSPI. */
     cal_loaded_ = V2CalLoadFromQspi(cal_);
-    if (!cal_loaded_)
+    if (cal_loaded_)
+        V2LoadDacCorrection(cal_, dac_correction_);
+    else
+    {
         V2CalDesignFallback(cal_);
+        dac_correction_ = {};
+    }
 
     /* 2) ADC: 6 pot channels followed by 6 CV channels ─────────────────── */
-    daisy::AdcChannelConfig adcCfg[kNumPots + kNumCvInputs];
-    for (uint8_t i = 0; i < kNumPots; i++)
-        adcCfg[i].InitSingle(kPotPins[i]);
-    for (uint8_t i = 0; i < kNumCvInputs; i++)
-        adcCfg[kCvAdcOffset + i].InitSingle(kCvPins[i]);
-    seed.adc.Init(adcCfg, kNumPots + kNumCvInputs);
-    seed.adc.Start();
+    detail::StartControlScan(*this);
 
     const float sr = seed.AudioCallbackRate();
     for (uint8_t i = 0; i < kNumPots; i++)
@@ -157,6 +182,8 @@ void AlchemyLabV2::Init(daisy::SaiHandle::Config::SampleRate sample_rate,
                 &stm_dac, stm_ch,
                 &expander, route.select_io);
         }
+        cv_jacks[i].curve_ = dac_correction_.Curve(i);
+        cv_jacks[i].use_curve_ = true;
     }
     cv_jacks[kNumCvInputs + 0].InitCodec(kCodecOutChJ9);   /* J9  */
     cv_jacks[kNumCvInputs + 1].InitCodec(kCodecOutChJ10);  /* J10 */

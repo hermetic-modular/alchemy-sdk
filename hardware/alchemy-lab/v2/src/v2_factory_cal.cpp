@@ -1,8 +1,8 @@
 /**
  * @file v2_factory_cal.cpp
- * @brief V2 factory calibration — bare-metal ADC, loopback sweep, QSPI persist.
+ * @brief Calibrate CV inputs and outputs using the control ADC scan and save the results to QSPI.
  *
- * Uses the shared V2RunCalibration manufacturing checks, with all CV jacks
+ * Uses the shared V2RunScanCalibration manufacturing checks, with all CV jacks
  * unpatched. Invalid references, I/O errors, noisy/stuck paths, bad fits,
  * switch/isolation faults and verification errors fail before persistence.
  * Normal tolerance and limited endpoint compression are allowed.
@@ -48,6 +48,7 @@ bool V2RunCalibration(V2CalIo& io, bool paired, V2Calibration& out,
         return fail(V2CalFailure::Reference);
     }
     out.vdda_source = kV2VddaMeasured;
+    // The one-shot API keeps its original transfer for existing station firmware.
     const double scale = out.vdda_at_cal / (65535.0 * kV2CvInGainDesign);
     double zeros[6] = {};
     auto samples_valid = [&](uint8_t j, const V2CalSamples& s) {
@@ -207,6 +208,263 @@ bool V2RunCalibration(V2CalIo& io, bool paired, V2Calibration& out,
     return true;
 }
 
+namespace {
+
+using Curve = V2DacCurve;
+
+constexpr unsigned DacSetting(unsigned k)
+{
+    return Curve::first + k * Curve::step;
+}
+
+// Both grids are symmetric about mid-scale. Centering there makes the
+// intercept the mean and excludes compression at the ends of the DAC range.
+double FitGrid(const float* y, unsigned stride, V2JackCal& cal)
+{
+    const unsigned n = (Curve::count - 1) / stride + 1;
+    double sum = 0, xy = 0, xx = 0;
+    for (unsigned k = 0; k < Curve::count; k += stride) {
+        const double dx = double(DacSetting(k)) - 2048;
+        sum += y[k];
+        xy += dx * y[k];
+        xx += dx * dx;
+    }
+    cal.dac_gain_v_per_code = xy / xx;
+    cal.dac_offset_v = sum / n - 2048 * xy / xx;
+    double loss = 0;
+    for (unsigned k = 0; k < Curve::count; k += stride) {
+        const double error = cal.dac_offset_v + DacSetting(k) * cal.dac_gain_v_per_code - y[k];
+        loss += error * error;
+    }
+    return std::sqrt(loss / n);
+}
+
+} // namespace
+
+bool V2RunScanCalibration(V2ScanCalIo& io, bool paired, V2Calibration& out,
+                          V2CalReport& report, V2DacCorrection& correction, V2CalUid device)
+{
+    out = {};
+    report = {};
+    correction = {};
+    auto fail = [&](V2CalFailure reason, uint8_t metric = 0, float value = 0,
+                    float low = 0, float high = 0, uint8_t measured = 255) {
+        report.failure = io.Cancelled() ? V2CalFailure::Cancelled : reason;
+        report.metric = metric;
+        report.observed = value;
+        report.low = low;
+        report.high = high;
+        report.measured_jack = measured == 255 ? report.jack : measured;
+        io.AllOff();
+        out.magic = out.crc32 = 0;
+        correction = {};
+        return false;
+    };
+    if (!io.AllOff()) return fail(V2CalFailure::Io);
+    if (!io.Reference(out.vdda_at_cal) || !V2CalVddaValid(out.vdda_at_cal))
+        return fail(V2CalFailure::Reference, 1, out.vdda_at_cal, 3.f, 3.6f);
+    out.vdda_source = kV2VddaMeasured;
+    const float scale = out.vdda_at_cal / (65536.f * kV2CvInGainDesign);
+    V2CalSamples samples[kV2CalNumJacks];
+    auto capture = [&](unsigned settle, unsigned count) {
+        if (io.Cancelled() || !io.CaptureAll(settle, count, samples) || io.Cancelled())
+            return fail(V2CalFailure::Io);
+        for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+            const auto& s = samples[j];
+            auto& r = report.channels[j];
+            const float noise = s.StdDev() * scale;
+            r.noise_v = std::max(r.noise_v, noise);
+            if (s.count != count) return fail(V2CalFailure::Io);
+            if (V2CalSamplesValid(s, out.vdda_at_cal, count)) continue;
+            if (s.minimum <= 64 || s.maximum >= 65471)
+                return fail(V2CalFailure::Noise, 5, s.minimum <= 64 ? s.minimum : s.maximum, 65, 65470, j);
+            const float span = (s.maximum - s.minimum) * scale;
+            if (span > kV2CalMaxPeakToPeakV)
+                return fail(V2CalFailure::Noise, 4, span, 0, kV2CalMaxPeakToPeakV, j);
+            return fail(V2CalFailure::Noise, 3, noise, 0, kV2CalMaxNoiseV, j);
+        }
+        return true;
+    };
+    auto volts = [&](uint8_t j) {
+        return static_cast<float>((out.jack[j].adc_zero_code - samples[j].mean) * scale);
+    };
+
+    if (!capture(20, 128)) return false;
+    for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+        report.jack = j;
+        report.channels[j].stage = 1;
+        report.channels[j].zero_raw = samples[j].mean;
+        const auto& s = samples[j];
+        if (s.minimum == s.maximum) return fail(V2CalFailure::Noise, 3);
+        if (!V2CalZeroValid(s.mean, out.vdda_at_cal))
+            return fail(V2CalFailure::Zero, 2, s.mean * out.vdda_at_cal / 65536., 1.35f, 1.95f);
+        out.jack[j].adc_zero_code = static_cast<uint16_t>(s.mean + 0.5);
+    }
+
+    // Test all switches while disconnected, before driving any full-scale voltage.
+    constexpr float isolation = 0.050f;
+    for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+        report.jack = j;
+        report.channels[j].stage = 2;
+        for (uint16_t code : {512, 3583}) {
+            if (!io.Write(j, code)) return fail(V2CalFailure::Io);
+            if (!capture(5, 32)) return false;
+            for (uint8_t i = 0; i < kV2CalNumJacks; ++i)
+                if (std::fabs(volts(i)) > isolation)
+                    return fail(V2CalFailure::Isolation, 6, volts(i), -isolation, isolation, i);
+        }
+        if (!io.Write(j, 2048)) return fail(V2CalFailure::Io);
+    }
+
+    for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+        report.jack = j;
+        auto& r = report.channels[j];
+        auto& cal = out.jack[j];
+        r.stage = 3;
+        io.Progress(j, 0);
+        if (!io.Write(j, 2048) || !io.Connect(j)) return fail(V2CalFailure::Io);
+        auto measure = [&](uint16_t code, unsigned settle, unsigned count, float& v) {
+            if (!io.Write(j, code)) return fail(V2CalFailure::Io);
+            if (!capture(settle, count)) return false;
+            v = volts(j);
+            for (uint8_t i = 0; i < kV2CalNumJacks; ++i) {
+                if (i == j) continue;
+                const bool mate = paired && i == 5 - j;
+                const float error = std::fabs(volts(i) - (mate ? v : 0.f));
+                const float limit = mate ? 0.040f : isolation;
+                if (mate) r.cross_error_v = std::max(r.cross_error_v, error);
+                if (error > limit)
+                    return fail(V2CalFailure::Isolation, mate ? 7 : 8, error, 0, limit, i);
+            }
+            return true;
+        };
+
+        // Preserve the station's 17-point report, with 13 interior readings
+        // drawn from the coarse grid. Only take midpoints on nonlinear outputs.
+        auto& sweep = r.sweep_v;
+        float y[Curve::count]{};
+        report.step = 0;
+        if (!measure(0, 5, 8, sweep[0])) return false;
+        report.step = 1;
+        if (!measure(256, 3, 6, sweep[1])) return false;
+        auto checkStep = [&](unsigned k, unsigned stride) {
+            const float drop = y[k - stride] - y[k];
+            const float low = .0010f * stride * Curve::step;
+            const float high = .0037f * stride * Curve::step;
+            return (drop >= low && drop <= high) || fail(V2CalFailure::Response, 9, drop, low, high);
+        };
+        for (unsigned k = 0; k < Curve::count; k += 2) {
+            report.step = 2 + k / 8;
+            if (!measure(DacSetting(k), 2, 3, y[k])) return false;
+            if (k && !checkStep(k, 2)) return false;
+            if (k % 8 == 0) sweep[report.step] = y[k];
+        }
+        constexpr double threshold = 0.00135; // RMS deviation from a straight line, in volts
+        const bool dense = FitGrid(y, 2, cal) > threshold;
+        if (dense) {
+            for (int k = Curve::count - 2; k >= 1; k -= 2) {
+                report.step = 2 + k / 8;
+                if (!measure(DacSetting(k), 2, 3, y[k])) return false;
+                if (!checkStep(k, 1) || !checkStep(k + 1, 1)) return false;
+            }
+        }
+        report.step = 15;
+        if (!measure(3839, dense ? 5 : 3, 6, sweep[15])) return false;
+        report.step = 16;
+        if (!measure(4095, 3, 8, sweep[16])) return false;
+        r.sweep_points = 17;
+        r.span_v = sweep[0] - sweep[16];
+        for (unsigned k = 1; k < 17; ++k)
+            if (sweep[k] - sweep[k - 1] > .025f)
+                return fail(V2CalFailure::Response, 10, sweep[k] - sweep[k - 1], -12, .025f);
+        if (sweep[0] < kV2CalMinEndpointV || sweep[0] > kV2CalMaxEndpointV)
+            return fail(V2CalFailure::Range, 11, sweep[0], kV2CalMinEndpointV, kV2CalMaxEndpointV);
+        if (sweep[16] > -kV2CalMinEndpointV || sweep[16] < -kV2CalMaxEndpointV)
+            return fail(V2CalFailure::Range, 12, sweep[16], -kV2CalMaxEndpointV, -kV2CalMinEndpointV);
+
+        r.stage = 4;
+        // Refit all 97 measurements only when the midpoints were taken.
+        bool use_curve = false;
+        if (dense) use_curve = FitGrid(y, 1, cal) > threshold;
+        auto line = [&](unsigned code) { return cal.dac_offset_v + code * cal.dac_gain_v_per_code; };
+        auto fits = [&](unsigned code, float v) { return std::fabs(line(code) - v) <= kV2CalMaxResidualV; };
+        cal.dac_min_linear_code = fits(256, sweep[1]) ? (fits(0, sweep[0]) ? 0 : 256) : 512;
+        cal.dac_max_linear_code = fits(3839, sweep[15]) ? (fits(4095, sweep[16]) ? 4095 : 3839) : 3584;
+        if (!V2CalJackValid(cal, out.vdda_at_cal)) {
+            constexpr float nominal = kV2CvOutGainDesign * kV2VddaDesign / 4096.f;
+            return fail(V2CalFailure::Fit, 14, cal.dac_gain_v_per_code, nominal * 1.2f, nominal * .8f);
+        }
+        auto& curve = correction.curves[j];
+        for (unsigned k = 0; k < Curve::count; k += dense ? 1 : 2) {
+            const float predicted = line(DacSetting(k));
+            const float error = predicted - y[k];
+            r.residual_v = std::max(r.residual_v, std::fabs(error));
+            if (r.residual_v > kV2CalMaxResidualV)
+                return fail(V2CalFailure::Fit, 13, r.residual_v, 0, kV2CalMaxResidualV);
+            if (!use_curve || !k || k == Curve::count - 1) continue;
+            // Full correction through +/-3 V, fading to linear by +/-3.25 V.
+            const float weight = std::clamp((3.25f - std::fabs(predicted)) * 4.f, 0.f, 1.f);
+            const long word = std::lround(16.f * weight * error / cal.dac_gain_v_per_code);
+            if (word < -127 || word > 127) use_curve = false;
+            else curve.adjustment[k] = static_cast<int8_t>(word);
+        }
+
+        // Hold out 12 settings halfway between knots. Compare both inverse
+        // conversions with identical rounding against the actual DAC code.
+        r.stage = 5;
+        float loss[2]{}, peak[2]{};
+        for (unsigned k = 0; k < 12; ++k) {
+            const int code = Curve::first + 256 * k + 128 + Curve::step / 2;
+            float v;
+            if (!measure(code, 3, 6, v)) return false;
+            for (int mode = 0; mode < 2; ++mode) {
+                const auto* row = mode && use_curve ? &curve : nullptr;
+                const int delta = int(V2DacCode(v, cal, row)) - code;
+                const float error = std::fabs(delta * cal.dac_gain_v_per_code);
+                if (error > .040f) return fail(V2CalFailure::Verification, 15, error, 0, .040f);
+                peak[mode] = std::max(peak[mode], error);
+                loss[mode] += error * error;
+            }
+        }
+        // Require 10% lower RMS and no more than half a code of extra peak error.
+        if (use_curve && loss[1] < .9f * .9f * loss[0] && peak[1] <= peak[0] + .0012f)
+            correction.enabled |= 1u << j;
+        else
+            curve = {};
+
+        for (float target : {3.7f, -3.7f, 1.3f, -1.3f, 0.f}) {
+            const auto code = V2DacCode(target, cal, correction.Curve(j));
+            if (code < cal.dac_min_linear_code || code > cal.dac_max_linear_code)
+                return fail(V2CalFailure::Range);
+            float v;
+            if (!measure(code, 4, 8, v)) return false;
+            r.verification_v = std::max(r.verification_v, std::fabs(v - target));
+            ++r.verification_points;
+            if (std::fabs(v - target) > .030f)
+                return fail(V2CalFailure::Verification, 15, v, target - .030f, target + .030f);
+        }
+        if (!io.AllOff() || !io.Write(j, 2048)) return fail(V2CalFailure::Io);
+        r.stage = 6;
+        io.Progress(j, 17);
+    }
+
+    if (!io.AllOff()) return fail(V2CalFailure::Io);
+    if (!capture(20, 128)) return false;
+    for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+        report.jack = j;
+        if (samples[j].minimum == samples[j].maximum) return fail(V2CalFailure::Noise, 3);
+        if (std::fabs(volts(j)) > .002f)
+            return fail(V2CalFailure::Verification, 16, volts(j), -.002f, .002f);
+    }
+    report.jack = 255;
+    if (!V2CalRecordPlausible(out)) return fail(V2CalFailure::Fit);
+    out.magic = kV2CalMagic;
+    out.schema_version = kV2CalSchemaVersion;
+    out.crc32 = V2CalComputeCrc(out);
+    correction.Seal(out, device);
+    return true;
+}
+
 } // namespace alchemy
 
 // Host tests exercise the same engine above without linking ADC/LED/QSPI HAL.
@@ -268,10 +526,8 @@ bool CalAdcInit()
     }
 
     __HAL_RCC_ADC12_CLK_ENABLE();
-    __HAL_RCC_ADC3_CLK_ENABLE();
 
     if (!AdcInitOne(s_hadc1, ADC1)) return false;
-    if (!AdcInitOne(s_hadc3, ADC3)) return false;
 
     /* PCSEL + max sampling time, written directly (see file header). */
     uint32_t pcsel = 0;
@@ -281,14 +537,7 @@ bool CalAdcInit()
     ADC1->SMPR1 = 0x3FFFFFFFu;  /* 810.5 cycles on channels 0-9   */
     ADC1->SMPR2 = 0x3FFFFFFFu;  /* 810.5 cycles on channels 10-19 */
 
-    /* VREFINT on ADC3: decode the channel from the HAL macro. */
-    constexpr uint32_t vrefint_ch =
-        (ADC_CHANNEL_VREFINT & ADC_CHANNEL_ID_NUMBER_MASK)
-        >> ADC_CHANNEL_ID_NUMBER_BITOFFSET_POS;
-    ADC3->PCSEL      |= (1u << vrefint_ch);
-    ADC3->SMPR2      |= (0b111u << ((vrefint_ch - 10u) * 3u));
-    ADC3_COMMON->CCR |= ADC_CCR_VREFEN;
-    return true;
+    return V2InitScanReference();
 }
 
 bool AdcReadSingle(ADC_HandleTypeDef& h, uint32_t channel, uint16_t& out)
@@ -363,11 +612,12 @@ daisy::QSPIHandle::Config QspiConfig(daisy::QSPIHandle::Config::Mode mode)
     return q;
 }
 
-bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal)
+bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal, const V2DacCorrection* correction)
 {
     if (cal.magic != kV2CalMagic || cal.schema_version != kV2CalSchemaVersion
         || cal.vdda_source != kV2VddaMeasured || !V2CalRecordPlausible(cal)
         || cal.crc32 != V2CalComputeCrc(cal)) return false;
+    if (correction && !correction->ValidFor(cal, V2CalDeviceUid())) return false;
     auto& qspi = hw.seed.qspi;
     const auto indirect = QspiConfig(daisy::QSPIHandle::Config::Mode::INDIRECT_POLLING);
     const auto mapped = QspiConfig(daisy::QSPIHandle::Config::Mode::MEMORY_MAPPED);
@@ -378,11 +628,19 @@ bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal)
     if (ok) ok = qspi.Write(kV2CalQspiAddr, sizeof(cal),
                            reinterpret_cast<uint8_t*>(const_cast<V2Calibration*>(&cal)))
                      == daisy::QSPIHandle::Result::OK;
+    if (ok && correction)
+        ok = qspi.Write(kV2DacCorrectionAddr, sizeof(*correction),
+                        reinterpret_cast<uint8_t*>(const_cast<V2DacCorrection*>(correction)))
+             == daisy::QSPIHandle::Result::OK;
     // Always attempt to restore the mapped mode, including erase/write failure.
     const bool mapped_ok = qspi.Init(mapped) == daisy::QSPIHandle::Result::OK;
     if (!ok || !mapped_ok) return false;
     V2Calibration readback{};
-    return V2CalLoadFromQspi(readback) && std::memcmp(&cal, &readback, sizeof(cal)) == 0;
+    if (!V2CalLoadFromQspi(readback) || std::memcmp(&cal, &readback, sizeof(cal))) return false;
+    if (!correction) return true;
+    V2DacCorrection stored{};
+    return V2LoadDacCorrection(readback, stored)
+        && std::memcmp(correction, &stored, sizeof(stored)) == 0;
 }
 
 /* ── Panel feedback ──────────────────────────────────────────────────── */
@@ -392,9 +650,7 @@ bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal)
  *
  *   boot ack   : B1 + B2 accent pairs white (your hold registered)
  *   VREFINT    : all button pairs amber
- *   zero pass  : rings fill BLUE one after another (wave across panel)
- *   DAC sweeps : active jack's ring fills AMBER point-by-point with a
- *                bright head pixel; finished jacks hold dim GREEN
+ *   DAC sweeps : active jack blue, completed jacks green
  *   persist    : button pairs white (panel holds latched frame — the
  *                WS2812s keep displaying with zero data traffic while
  *                QSPI leaves memory-mapped mode)
@@ -402,8 +658,7 @@ bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal)
  *   failure    : whole panel dim red; the jack that failed (if any)
  *                blinks bright red — walk straight to the bad channel
  *
- * Frames are pushed during DAC settle windows (DMA ~3 ms < 5 ms settle),
- * so the LED data line is always quiet while the ADC samples.
+ * Finish each LED transfer before collecting ADC measurements.
  *
  * Colors are pre-dimmed: full-panel holds stay under ~300 mA.
  */
@@ -411,7 +666,6 @@ bool PersistToQspi(AlchemyLabV2& hw, const V2Calibration& cal)
 using Rgb = LedPanel::Rgb;
 
 constexpr Rgb kLedAmber    {120,  60,   0};
-constexpr Rgb kLedAmberHead{210, 120,  10};
 constexpr Rgb kLedBlue     { 16,  40, 120};
 constexpr Rgb kLedGreen    {  0, 140,  30};
 constexpr Rgb kLedGreenHold{  0,  48,  10};
@@ -447,15 +701,6 @@ void AllButtons(AlchemyLabV2& hw, const Rgb& c)
         hw.leds.SetButtonPair(b, c);
 }
 
-/** Active-sweep ring: n_lit progress pixels, brighter head. */
-void RingProgress(AlchemyLabV2& hw, uint8_t ring, uint8_t n_lit)
-{
-    hw.leds.ClearRing(ring);
-    for (uint8_t off = 0; off < n_lit && off < kLedsPerRing; ++off)
-        hw.leds.SetRingByOffset(ring, off,
-                                (off + 1u == n_lit) ? kLedAmberHead : kLedAmber);
-}
-
 [[noreturn]] void FailForever(AlchemyLabV2& hw)
 {
     /* Whole panel dim red; the failing jack's ring (when known) blinks
@@ -481,7 +726,7 @@ void RingProgress(AlchemyLabV2& hw, uint8_t ring, uint8_t n_lit)
 
 /* ── The procedure ───────────────────────────────────────────────────── */
 
-class FactoryIo final : public V2CalIo
+class FactoryIo final : public V2ScanCalIo
 {
   public:
     explicit FactoryIo(AlchemyLabV2& hw) : hw_(hw) {}
@@ -505,22 +750,25 @@ class FactoryIo final : public V2CalIo
     {
         return hw_.expander.SetOutputBit(kDacRouting[j].select_io, kDg411OnLevel);
     }
-    bool Capture(uint8_t j, uint32_t n, V2CalSamples& out) override
+    bool CaptureAll(uint32_t settle, uint32_t count,
+                    V2CalSamples (&samples)[kV2CalNumJacks]) override
     {
-        out = {};
-        for (uint32_t i = 0; i < n; ++i) {
-            uint16_t raw;
-            if (!ReadJackRaw(j, raw)) return false;
-            out.Add(raw);
-        }
-        return true;
+        return V2CaptureScan(hw_, settle, count, samples);
     }
     bool Wait(uint32_t ms) override { daisy::System::Delay(ms); return true; }
     void Progress(uint8_t j, uint8_t step) override
     {
         s_fail_jack = j;
-        if (!step) RingSolid(hw_, j, kLedBlue);
-        else RingProgress(hw_, j, (step * kLedsPerRing) / 17);
+        if (!step) {
+            RingSolid(hw_, j, kLedBlue);
+        } else if (j + 1u < kV2CalNumJacks) {
+            RingSolid(hw_, j, kLedGreen);
+            return; // Update with the next jack.
+        } else {
+            // Recheck the zeros with the same LED load as the initial read.
+            hw_.leds.Clear();
+            AllButtons(hw_, kLedAmber);
+        }
         LedsShow(hw_);
         daisy::System::Delay(5); // Quiet LED DMA before ADC acquisition.
     }
@@ -528,19 +776,60 @@ class FactoryIo final : public V2CalIo
     AlchemyLabV2& hw_;
 };
 
-bool RunProcedure(AlchemyLabV2& hw, V2Calibration& out)
+bool RunProcedure(AlchemyLabV2& hw, V2Calibration& out, V2DacCorrection& correction)
 {
     FactoryIo io(hw);
     V2CalReport report;
     AllButtons(hw, kLedAmber);
     LedsShow(hw);
     daisy::System::Delay(10);
-    const bool ok = V2RunCalibration(io, false, out, report);
+    const bool ok = V2RunScanCalibration(io, false, out, report, correction);
     s_fail_jack = report.jack;
     return ok;
 }
 
 }  // namespace
+
+bool V2InitScanReference()
+{
+    __HAL_RCC_ADC3_CLK_ENABLE();
+    if (!AdcInitOne(s_hadc3, ADC3)) return false;
+    /* VREFINT on ADC3: decode the channel from the HAL macro. */
+    constexpr uint32_t vrefint_ch =
+        (ADC_CHANNEL_VREFINT & ADC_CHANNEL_ID_NUMBER_MASK)
+        >> ADC_CHANNEL_ID_NUMBER_BITOFFSET_POS;
+    ADC3->PCSEL      |= (1u << vrefint_ch);
+    ADC3->SMPR2      |= (0b111u << ((vrefint_ch - 10u) * 3u));
+    ADC3_COMMON->CCR |= ADC_CCR_VREFEN;
+    daisy::System::Delay(2);
+    return true;
+}
+
+bool V2CaptureScan(AlchemyLabV2& hw, uint32_t settle_ms, uint32_t count,
+                   V2CalSamples (&samples)[kV2CalNumJacks], bool (*service)())
+{
+    if (count < 3 || count > 128 || settle_ms > 20) return false;
+    const volatile uint16_t* raw[kV2CalNumJacks];
+    for (uint8_t j = 0; j < kV2CalNumJacks; ++j) {
+        raw[j] = hw.seed.adc.GetPtr(kCvAdcOffset + j);
+        if (!raw[j]) return false;
+        samples[j] = {};
+    }
+    // Sample the existing, hardware-averaged ADC1 scan on the control tick.
+    // DelayUs() between snapshots shifted the measured zero on the bench.
+    uint32_t previous = daisy::System::GetNow();
+    for (uint32_t i = 0; i < settle_ms + count; ++i) {
+        if (service && (i % 8u) == 0 && !service()) return false;
+        uint32_t now;
+        do { now = daisy::System::GetNow(); } while (now == previous);
+        if (now - previous > 4u) return false;
+        previous = now;
+        if (i < settle_ms) continue;
+        for (uint8_t j = 0; j < kV2CalNumJacks; ++j)
+            samples[j].Add(*raw[j]);
+    }
+    return true;
+}
 
 bool V2CalibrationAdcInit() { return CalAdcInit(); }
 bool V2CalibrationReadJack(uint8_t jack, uint16_t& raw)
@@ -551,7 +840,13 @@ bool V2CalibrationReadReference(uint16_t& raw) { return ReadVrefintRaw(raw); }
 
 bool V2PersistCalibration(AlchemyLabV2& hw, const V2Calibration& cal)
 {
-    return PersistToQspi(hw, cal);
+    return PersistToQspi(hw, cal, nullptr);
+}
+
+bool V2PersistScanCalibration(AlchemyLabV2& hw, const V2Calibration& cal,
+                              const V2DacCorrection& correction)
+{
+    return PersistToQspi(hw, cal, &correction);
 }
 
 /* ── Public entry points ─────────────────────────────────────────────── */
@@ -607,10 +902,12 @@ bool V2FactoryCalRequested()
         || hw.stm_dac.WriteValue(daisy::DacHandle::Channel::TWO, 2048u) != daisy::DacHandle::Result::OK)
         FailForever(hw);
 
-    if (!CalAdcInit()) FailForever(hw);
+    detail::StartControlScan(hw);
+    if (!V2InitScanReference()) FailForever(hw);
 
     V2Calibration cal{};
-    if (!RunProcedure(hw, cal)) FailForever(hw);
+    V2DacCorrection correction{};
+    if (!RunProcedure(hw, cal, correction)) FailForever(hw);
 
     /* Persist. Button pairs go white; the rings hold their latched
      * frame with zero data traffic while QSPI leaves memory-mapped
@@ -618,7 +915,8 @@ bool V2FactoryCalRequested()
     AllButtons(hw, kLedWhite);
     LedsShow(hw);
     daisy::System::Delay(5);
-    if (!PersistToQspi(hw, cal)) FailForever(hw);
+    hw.seed.adc.Stop();
+    if (!V2PersistScanCalibration(hw, cal, correction)) FailForever(hw);
 
     /* Success: triple green flash, then solid green until the operator
      * releases both buttons (so the reboot doesn't re-enter cal). */

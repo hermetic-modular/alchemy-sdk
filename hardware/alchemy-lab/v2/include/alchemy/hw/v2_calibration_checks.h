@@ -46,10 +46,12 @@ inline bool V2CalZeroValid(double raw, float vdda)
         && pin_v >= 1.35 && pin_v <= 1.95;
 }
 
-inline bool V2CalSamplesValid(const V2CalSamples& s, float vdda)
+// Short driven measurements use the ADC's hardware-averaged scan.
+// Keep the original 32-sample floor for the one-shot calibration.
+inline bool V2CalSamplesValid(const V2CalSamples& s, float vdda, uint32_t minimum = 32)
 {
     const double scale = vdda / (65535.0 * kV2CvInGainDesign);
-    return s.count >= 32 && V2CalVddaValid(vdda)
+    return minimum >= 3 && s.count >= minimum && V2CalVddaValid(vdda)
         && std::isfinite(s.mean) && std::isfinite(s.m2) && s.m2 >= 0
         && s.minimum > 64 && s.maximum < 65471
         && s.mean >= s.minimum && s.mean <= s.maximum

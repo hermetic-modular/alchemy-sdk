@@ -37,10 +37,10 @@ class CvInput
      *  uncalibrated transfer exactly. */
     void SetCalibration(uint16_t adc_zero_code, float vdda)
     {
-        /* With flip=true, Value() = 1 − raw/65535. Jack volts:
-         *   v = (zero_raw − raw) × vdda / 65535 / kV2CvInGainDesign
-         *     = (Value() − (1 − zero_raw/65535)) × vdda / kV2CvInGainDesign */
-        cal_offset_ = 1.0f - static_cast<float>(adc_zero_code) / 65535.0f;
+        /* With flip=true, Value() = 1 − raw/65536. Jack volts:
+         *   v = (zero_raw − raw) × vdda / 65536 / kV2CvInGainDesign
+         *     = (Value() − (1 − zero_raw/65536)) × vdda / kV2CvInGainDesign */
+        cal_offset_ = 1.0f - static_cast<float>(adc_zero_code) / 65536.0f;
         cal_scale_  = vdda / kV2CvInGainDesign;
         calibrated_ = true;
     }
