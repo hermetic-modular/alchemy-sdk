@@ -74,21 +74,16 @@ static uint16_t DesignCode(float v_target)
     return static_cast<uint16_t>(code + 0.5f);
 }
 
-/* Calibrated code, mirroring CvJack::SetVolts' math (for delta + clamp UI). */
 static uint16_t CalCode(uint8_t jack, float v_target)
 {
-    const V2JackCal& jc = hw.Calibration().jack[jack];
-    float code = (v_target - jc.dac_offset_v) / jc.dac_gain_v_per_code;
-    if (code < jc.dac_min_linear_code) code = jc.dac_min_linear_code;
-    if (code > jc.dac_max_linear_code) code = jc.dac_max_linear_code;
-    return static_cast<uint16_t>(code + 0.5f);
+    return V2DacCode(v_target, hw.Calibration().jack[jack], hw.cv_jacks[jack].DacCorrection());
 }
 
 static bool IsClamped(uint8_t jack, float v_target)
 {
     const V2JackCal& jc = hw.Calibration().jack[jack];
     const uint16_t  cc = CalCode(jack, v_target);
-    return cc == jc.dac_min_linear_code || cc == jc.dac_max_linear_code;
+    return cc <= jc.dac_min_linear_code || cc >= jc.dac_max_linear_code;
 }
 
 /* ── Panel voltmeter ───────────────────────────────────────────────────── */
@@ -184,7 +179,7 @@ static void ApplyOutputs(size_t step, bool calibrated)
             debug.PrintLine("  J%d: code=%4u  delta=%+d mV%s",
                               j + 3, (unsigned)cc, mv,
                               IsClamped(j, v)
-                                  ? "  (clamped at measured range)" : "");
+                                  ? "  (at or beyond measured range)" : "");
             daisy::System::Delay(100);
         }
     }

@@ -233,12 +233,14 @@ Every production board self-calibrates its six CV jacks — DAC out and ADC in �
 with no external equipment, using the board's built-in DAC→jack→ADC
 loopback and the STM32's factory voltage reference.
 
-**To calibrate:** unpatch all CV jacks, then hold **B1 + B2** while the
-board resets.  The LED panel narrates the ~15 s procedure (rings fill
-as each jack is swept), flashes green on success, and the board reboots
-calibrated.  The result is a 120-byte record in a dedicated QSPI sector
-that **survives firmware reflashes** — calibrate once per board, every
-SDK firmware picks it up automatically.
+For best results, let the module warm up for about 20 minutes before
+calibrating. Unpatch J3 through J8, then hold **B1 + B2** while the board resets.
+Release both buttons when the panel flashes green. The board reboots
+with the new calibration.
+
+Calibration is stored in a dedicated QSPI sector and **survives firmware
+reflashes**. Existing records still work. Recalibrate with updated firmware
+to refresh input zeros and add DAC correction where it improves accuracy.
 
 The set volts functions apply calibration transparently - `hw.j3.SetVolts(volts)` and
 `hw.j3.Volts()` - and fall back when no record exists. Use `hw.IsCalibrated()` to find out if a record exists.  See

@@ -82,7 +82,7 @@ class QSPIHandle {
 /* Functional, not a no-op: host tests drive CvInput's transfer math
  * through this. Instantaneous (slew ignored — the SDK's CV paths pass
  * slew = 0). Matches the real control's documented semantics:
- * Value() = raw/65535, flip → 1 − x, invert → 1 − x after flip.
+ * Value() = raw/65536, flip → 1 − x, invert → 1 − x after flip.
  * Callers that Init with a null ADC pointer keep the old sentinel 0. */
 struct AnalogControl {
     void Init(uint16_t* adcptr, float, bool flip, bool invert, float)
@@ -95,7 +95,7 @@ struct AnalogControl {
     void Process()
     {
         if (!raw_) return;
-        float t = static_cast<float>(*raw_) / 65535.f;
+        float t = static_cast<float>(*raw_) / 65536.f;
         if (flip_)   t = 1.f - t;
         if (invert_) t = 1.f - t;
         val_ = t;

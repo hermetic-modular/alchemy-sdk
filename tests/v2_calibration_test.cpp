@@ -6,17 +6,22 @@
 
 using namespace alchemy;
 
-struct Rig : V2CalIo {
+constexpr V2CalUid device{{1, 2, 3}};
+
+struct Rig : V2ScanCalIo {
     enum Fault { None, Dead, Reversed, Noisy, Bias, Clip, Nonlinear, SwitchClosed,
                  SwitchOpen, Bridge, BadReference, IoError, Cancel, VerifyDrift,
-                 BufferHeadroom } fault = None;
+                 BufferHeadroom, Curved, PoorPrediction, Stuck, ZeroDrift } fault = None;
     bool paired = false;
     bool connected[6] = {};
     uint16_t codes[6] = {2048,2048,2048,2048,2048,2048};
     uint32_t writes = 0;
+    bool swept = false;
     bool Reference(float& v) override { v = fault == BadReference ? 0 : 3.27f; return true; }
     bool AllOff() override { for (bool& c : connected) c = false; return true; }
     bool Write(uint8_t j, uint16_t c) override {
+        // Both sweep schedules finish the first fit at full scale.
+        if (j == 0 && codes[j] == 4095) swept = true;
         ++writes; codes[j] = c; return fault != IoError;
     }
     bool Connect(uint8_t j) override { connected[j] = true; return true; }
@@ -32,27 +37,124 @@ struct Rig : V2CalIo {
                 if (fault == BufferHeadroom && source >= 4)
                     v = std::fmax(-4.47, std::fmin(4.90, v));
                 if (source == 0) {
+                    if (fault == Curved || (fault == PoorPrediction && codes[source] % 32 == 0))
+                        v += 0.005 * std::sin(codes[source] / 103.);
                     if (fault == Dead) v = 0;
                     if (fault == Reversed) v = -v;
                     if (fault == Clip) v = std::fmax(-2.0, std::fmin(2.0, v));
                     if (fault == Nonlinear) v += 0.4 * std::sin(codes[source] / 250.0);
-                    if (fault == VerifyDrift && writes > 20) v += 0.3;
+                    if (fault == VerifyDrift && swept) v += 0.3;
                 }
             }
         }
+        if (fault == ZeroDrift && j == 2 && n == 128 && writes) v += 0.01;
         s = {};
         for (uint32_t i = 0; i < n; ++i) {
             const double bias = fault == Bias && j == 0 ? 2.3 : 1.66;
             double raw = (bias - v * 0.165) / 3.27 * 65535;
-            raw += (i % 2 ? 1 : -1) * (fault == Noisy && j == 0 ? 500 : 2);
+            if (fault != Stuck)
+                raw += (i % 2 ? 1 : -1) * (fault == Noisy && j == 0 ? 500 : 2);
             s.Add(static_cast<uint16_t>(std::fmax(0.0, std::fmin(65535.0, raw))));
         }
         return true;
     }
 
+    bool CaptureAll(uint32_t settle, uint32_t n, V2CalSamples (&samples)[6]) override {
+        if (!Wait(settle)) return false;
+        for (uint8_t j = 0; j < 6; ++j)
+            if (!Capture(j, n, samples[j])) return false;
+        return true;
+    }
 };
 
+static void TestScanCalibration()
+{
+    V2Calibration base{};
+    V2DacCorrection correction{};
+    V2CalReport report{};
+    for (bool paired : {false, true}) {
+        Rig rig;
+        rig.paired = paired;
+        rig.fault = Rig::Curved;
+        assert(V2RunScanCalibration(rig, paired, base, report, correction, device));
+        assert(correction.ValidFor(base, device));
+        assert(correction.enabled == 1);
+        assert(!correction.Curve(1) && !correction.Curve(6));
+        for (const auto& r : report.channels)
+            assert(r.stage == 6 && r.sweep_points == 17 && r.verification_points == 5);
+        for (bool on : rig.connected) assert(!on);
+    }
+    const auto& fit = base.jack[0];
+    const auto* row = correction.Curve(0);
+    assert(row);
+    double linear = 0, corrected = 0;
+    int previous = 4095;
+    for (int i = -6000; i <= 6000; ++i) {
+        const float target = i * 0.001f;
+        const int code = V2DacCode(target, fit, row);
+        const int plain = V2DacCode(target, fit, nullptr);
+        const float nominal = (target - fit.dac_offset_v) / fit.dac_gain_v_per_code;
+        assert(plain == int(std::fmax(0.f, std::fmin(4095.f, nominal)) + .5f));
+        assert(code <= previous);
+        previous = code;
+        if (std::abs(i) >= 3400) assert(code == plain);
+        if (std::abs(i) <= 3000) {
+            auto error = [&](int c) {
+                return std::fabs(5.03 - c * .00245 + .005 * std::sin(c / 103.) - target);
+            };
+            corrected += error(code);
+            linear += error(plain);
+        }
+    }
+    assert(corrected < linear * .5);
+
+    // A valid base remains usable when its optional flash page is erased,
+    // stale, damaged, from another board or a different format.
+    V2DacCorrection empty{};
+    assert(!empty.ValidFor(base, device));
+    assert(!correction.ValidFor(base, {{1, 2, 4}}));
+    auto changed = base;
+    ++changed.jack[0].adc_zero_code;
+    changed.crc32 = V2CalComputeCrc(changed);
+    assert(!correction.ValidFor(changed, device));
+    auto damaged = correction;
+    damaged.curves[0].adjustment[10] ^= 1;
+    assert(!damaged.ValidFor(base, device));
+    damaged = correction;
+    ++damaged.version;
+    damaged.crc32 = V2CalCrc32(&damaged, offsetof(V2DacCorrection, crc32));
+    assert(!damaged.ValidFor(base, device));
+    damaged = correction;
+    damaged.curves[0].adjustment[0] = 1;
+    damaged.Seal(base, device);
+    assert(!damaged.ValidFor(base, device));
+
+    for (auto fault : {Rig::None, Rig::BufferHeadroom, Rig::PoorPrediction}) {
+        Rig rig;
+        rig.fault = fault;
+        assert(V2RunScanCalibration(rig, false, base, report, correction, device));
+        assert(!correction.enabled && correction.ValidFor(base, device));
+    }
+    for (auto fault : {Rig::Dead, Rig::Reversed, Rig::Noisy, Rig::Bias, Rig::Clip,
+                       Rig::Nonlinear, Rig::SwitchClosed, Rig::SwitchOpen, Rig::Bridge,
+                       Rig::BadReference, Rig::IoError, Rig::Cancel, Rig::VerifyDrift,
+                       Rig::ZeroDrift, Rig::Stuck, Rig::None}) {
+        Rig rig;
+        rig.fault = fault;
+        const bool missing_cables = fault == Rig::None;
+        assert(!V2RunScanCalibration(rig, missing_cables, base, report, correction, device));
+        assert(report.failure != V2CalFailure::None);
+        if (fault == Rig::Cancel) assert(report.failure == V2CalFailure::Cancelled);
+        if (fault == Rig::ZeroDrift) assert(report.metric == 16 && report.jack == 2);
+        if (fault == Rig::VerifyDrift) assert(report.failure == V2CalFailure::Verification);
+        if (missing_cables) assert(report.failure == V2CalFailure::Isolation);
+        assert(!base.magic && !base.crc32 && !correction.magic && !correction.enabled);
+        for (bool on : rig.connected) assert(!on);
+    }
+}
+
 int main() {
+    TestScanCalibration();
     { // Buffered DAC endpoint headroom must not reject a linear usable path.
         Rig r; r.fault = Rig::BufferHeadroom; r.paired = true;
         V2Calibration c{}; V2CalReport report;

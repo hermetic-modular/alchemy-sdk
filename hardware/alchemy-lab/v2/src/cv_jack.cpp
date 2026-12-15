@@ -112,19 +112,13 @@ float CvJack::Value() const
 
 uint16_t CvJack::VoltsToCode(float volts) const
 {
-    /* Invert the per-jack linear fit, clamped to 0..4095. Past the linear
-       region the output compresses near the rails, but full scale still
-       lands closest to ±5 V. */
-    float code_f = (volts - cal_->dac_offset_v) / cal_->dac_gain_v_per_code;
-    if (code_f < 0.0f)      code_f = 0.0f;
-    if (code_f > 4095.0f)   code_f = 4095.0f;
-    return static_cast<uint16_t>(code_f + 0.5f);
+    return V2DacCode(volts, *cal_, DacCorrection());
 }
 
 bool CvJack::SetVolts(float volts)
 {
-    /* Keep an invalid codec command from replacing the last valid target. */
-    if (backend_ == Backend::CodecOut && !std::isfinite(volts))
+    /* Reject invalid targets before converting a float to a DAC code. */
+    if (!std::isfinite(volts))
         return false;
 
     target_v_ = volts;
@@ -168,6 +162,7 @@ bool CvJack::StageVolts(float volts)
        write is already cheap, so stage == set and the flush is a no-op. */
     if (backend_ != Backend::Mcp)
         return SetVolts(volts);
+    if (!std::isfinite(volts)) return false;
 
     target_v_ = volts;
 

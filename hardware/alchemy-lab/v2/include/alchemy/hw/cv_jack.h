@@ -72,6 +72,11 @@ class CvJack
      *  backend unavailable. */
     bool StageVolts(float volts);
 
+    /** Select the measured DAC correction for subsequent writes. Disabling
+     *  it retains the linear calibration. Has no effect on codec outputs. */
+    void SetDacCorrectionEnabled(bool enabled) { use_curve_ = enabled; }
+    const V2DacCurve* DacCorrection() const { return use_curve_ ? curve_ : nullptr; }
+
     /* ── Direction ───────────────────────────────────────────────────── */
 
     /** Put this jack into CV-output mode.
@@ -135,6 +140,8 @@ class CvJack
     Backend          backend_   = Backend::Mcp;
     CvInput          in_;                 /* unused for CodecOut          */
     const V2JackCal* cal_       = nullptr;
+    const V2DacCurve* curve_    = nullptr;
+    bool             use_curve_ = true;
     Pca9557*         expander_  = nullptr;  /* null for CodecOut          */
     uint8_t          select_io_ = 0;        /* unused for CodecOut        */
     bool             connected_ = false;    /* shadow of routing state    */

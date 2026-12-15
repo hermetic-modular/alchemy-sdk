@@ -7,7 +7,7 @@
  * code; only the memory-mapped hardware reader is excluded there.
  */
 
-#include "alchemy/hw/v2_calibration.h"
+#include "alchemy/hw/v2_calibration_checks.h"
 #include <cstring>
 
 namespace alchemy {
@@ -49,14 +49,59 @@ void V2CalDesignFallback(V2Calibration& out)
     out.crc32 = V2CalComputeCrc(out);
 }
 
+void V2DacCorrection::Seal(const V2Calibration& base, V2CalUid device)
+{
+    magic = kV2DacCorrectionMagic;
+    version = 1;
+    size = sizeof(*this);
+    uid = device;
+    base_crc32 = base.crc32;
+    reserved = 0;
+    crc32 = V2CalCrc32(this, offsetof(V2DacCorrection, crc32));
+}
+
+bool V2DacCorrection::ValidFor(const V2Calibration& base, V2CalUid device) const
+{
+    if (magic != kV2DacCorrectionMagic || version != 1 || size != sizeof(*this)
+        || reserved || enabled >= (1u << kV2CalNumJacks)
+        || std::memcmp(&uid, &device, sizeof(uid)) != 0
+        || base.magic != kV2CalMagic || base.schema_version != kV2CalSchemaVersion
+        || base.vdda_source != kV2VddaMeasured || base_crc32 != base.crc32
+        || base.crc32 != V2CalComputeCrc(base) || !V2CalRecordPlausible(base)
+        || crc32 != V2CalCrc32(this, offsetof(V2DacCorrection, crc32)))
+        return false;
+
+    // The correction must join the linear conversion at both ends.
+    // Even the largest int8_t step is smaller than the 32-code spacing.
+    for (const auto& curve : curves)
+        if (curve.adjustment[0] || curve.adjustment[V2DacCurve::count - 1])
+            return false;
+    return true;
+}
 
 } // namespace alchemy
 
 #if !defined(ALCHEMY_CALIBRATION_HOST_TEST)
-#include "alchemy/hw/v2_calibration_checks.h"
 #include "daisy_seed.h"
+#include "stm32h7xx_hal.h"
 
 namespace alchemy {
+
+V2CalUid V2CalDeviceUid()
+{
+    return {{HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()}};
+}
+
+bool V2LoadDacCorrection(const V2Calibration& base, V2DacCorrection& out)
+{
+    SCB_InvalidateDCache_by_Addr(reinterpret_cast<uint32_t*>(kV2DacCorrectionAddr),
+                                 static_cast<int32_t>((sizeof(out) + 31u) & ~31u));
+    std::memcpy(&out, reinterpret_cast<const void*>(kV2DacCorrectionAddr), sizeof(out));
+    if (out.ValidFor(base, V2CalDeviceUid())) return true;
+    out = {};
+    return false;
+}
+
 
 bool V2CalLoadFromQspi(V2Calibration& out)
 {

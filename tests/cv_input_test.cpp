@@ -3,7 +3,7 @@
  * @brief Host tests for CvInput's Volts() transfer — design fallback and
  *        the calibrated path (per-jack zero code + board VDDA).
  * Drives the stub daisy::AnalogControl, which mirrors the real flip
- * semantics: Value() = 1 − raw/65535.
+ * semantics: Value() = 1 − raw/65536.
  */
 
 #include "alchemy/hw/cv_input.h"
@@ -39,25 +39,25 @@ struct Rig
 };
 
 /* Forward model of the V2 input chain (inverting summer into the ADC):
- *   V_pin = bias − kV2CvInGainDesign × V_jack,  raw = V_pin/vdda × 65535 */
+ *   V_pin = bias − kV2CvInGainDesign × V_jack,  raw = V_pin/vdda × 65536 */
 uint16_t RawFor(float v_jack, float vdda, float bias_v)
 {
     float v_pin = bias_v - alchemy::kV2CvInGainDesign * v_jack;
     float n     = v_pin / vdda;
     if (n < 0.f) n = 0.f;
     if (n > 1.f) n = 1.f;
-    return static_cast<uint16_t>(n * 65535.f + 0.5f);
+    return static_cast<uint16_t>(std::fmin(65535.f, n * 65536.f + 0.5f));
 }
 
 bool Near(float a, float b, float eps) { return std::fabs(a - b) <= eps; }
 
 /* Measured V-per-Value slope over an exact half-span: raw 16384 → 49152
- * is ΔValue = 32768/65535; offsets cancel, leaving cal_scale_. */
+ * is ΔValue = 32768/65536; offsets cancel, leaving cal_scale_. */
 float MeasuredScale(Rig& r)
 {
     const float hi = r.VoltsAt(16384u);  /* flip: lower raw = higher V */
     const float lo = r.VoltsAt(49152u);
-    return (hi - lo) * 65535.f / 32768.f;
+    return (hi - lo) * 65536.f / 32768.f;
 }
 
 } // namespace
@@ -68,7 +68,7 @@ int main()
     {
         Rig r;
         assert(Near(r.VoltsAt(0u), 10.f, 1e-4f));
-        assert(Near(r.VoltsAt(65535u), -10.f, 1e-4f));
+        assert(Near(r.VoltsAt(65535u), -10.f + 20.f/65536.f, 1e-4f));
         assert(Near(r.VoltsAt(32768u), 0.f, 1e-3f));
         assert(Near(MeasuredScale(r), 20.f, 1e-3f));
     }
@@ -88,7 +88,7 @@ int main()
     {
         Rig r;
         r.in.SetCalibration(33500u, 3.26f);
-        assert(Near(r.VoltsAt(33500u), 0.f, 1e-3f));
+        assert(Near(r.VoltsAt(33500u), 0.f, 1e-6f));
     }
 
     /* 4) Round trip through the physical model at off-nominal VDDA and

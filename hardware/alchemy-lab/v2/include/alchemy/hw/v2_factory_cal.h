@@ -8,17 +8,14 @@
  * dedicated QSPI sector, then soft-resets into a normal boot.
  *
  * Entry: hold B1 + B2 while the board powers up / resets. The check and
- * the procedure run at the very top of AlchemyLabV2::Init() — before the
- * DMA ADC starts — so the cal's one-shot bare-metal ADC use can't collide
- * with the streaming pot/CV path.
+ * the procedure run at the start of Init. Explicit calibration uses the
+ * application ADC1 scan and measures VREFINT separately on ADC3.
  *
  * Operator feedback is on the 102-LED panel (no USB dependency). Ring k
  * mirrors jack k (ring 0 ↔ J3 … ring 5 ↔ J8):
  *   - B1+B2 pairs white      : button hold acknowledged, cal starting
  *   - button pairs amber     : VREFINT / VDDA measurement
- *   - rings fill blue (wave) : per-jack ADC zero pass
- *   - ring fills amber       : that jack's DAC sweep in progress
- *     (finished jacks hold dim green)
+ *   - blue ring              : DAC under test (previous rings turn green)
  *   - triple green flash,
  *     then solid green       : success — release the buttons; the board
  *                              resets into normal boot with cal applied
@@ -31,7 +28,7 @@
  *                              boot and falls back cleanly).
  *
  * Preconditions: nothing patched into any CV jack (the zero pass measures
- * open-jack idle). No warm-up wait is required by the procedure.
+ * open-jack idle). Calibrate at normal operating temperature.
  *
  * For automated paired CV and codec testing with USB reports, use the
  * separate alchemy-calibrator production station. Its paired harness must
@@ -45,6 +42,16 @@
 namespace alchemy {
 
 class AlchemyLabV2;
+struct V2CalSamples;
+namespace detail {
+void StartControlScan(AlchemyLabV2& hw);
+}
+
+// Only for an explicit calibration with ADC1 already scanning controls.
+// ADC3 is used for VREFINT only. Service may cancel while collecting data.
+bool V2InitScanReference();
+bool V2CaptureScan(AlchemyLabV2& hw, uint32_t settle_ms, uint32_t count,
+                   V2CalSamples (&samples)[kV2CalNumJacks], bool (*service)() = nullptr);
 
 /** Exclusive raw ADC access for calibration. Stop the streaming ADC before
  * Init; these readings bypass any previously loaded calibration. Do not restart
@@ -59,6 +66,8 @@ bool V2CalibrationReadReference(uint16_t& raw);
  * Measurement failures never enter here; a power loss during this single-sector
  * write can invalidate the old record. The loader rejects torn records. */
 bool V2PersistCalibration(AlchemyLabV2& hw, const V2Calibration& cal);
+bool V2PersistScanCalibration(AlchemyLabV2& hw, const V2Calibration& cal,
+                              const V2DacCorrection& correction);
 
 /** True when B1 and B2 are both held (raw GPIO read with pull-ups —
  *  callable before any board init beyond DaisySeed::Init()). */
