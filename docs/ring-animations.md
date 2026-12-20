@@ -191,7 +191,7 @@ the same math.
 | `Hash01(unit, bucket)` | deterministic per-unit texture value |
 | `NormTapered(x, floor, ceiling, taper)` | display mapping for wide-range signals (below floor → negative = hide; above ceiling → pegged) |
 | `LedPanel::Mix(a, b, t)` | `constexpr` / runtime signal-driven color blend |
-| `alchemy::Hsv` (`led/color.h`) | `constexpr` HSV palette & accent derivation (`Hsv::Deg`, `Shift`, `WithV`, `WithSV`, `ScaleV`, `ToRgb`) |
+| `alchemy::Hsv` (`led/color.h`) | `constexpr` HSV palette & accent derivation (`FromRgb`, `Deg`, `Shift`, `WithV`, `WithSV`, `ScaleV`, `ToRgb`) |
 
 ## Stateful animators
 

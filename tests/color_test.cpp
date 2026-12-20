@@ -74,11 +74,21 @@ static_assert(Eq(alchemy::LedPanel::Mix({10, 20, 30}, {40, 50, 60}, 0.0f),
 static_assert(Eq(alchemy::LedPanel::Mix({10, 20, 30}, {40, 50, 60}, 1.0f),
                  {40, 50, 60}));
 
-/* Fluent accent helpers work at compile time. */
-constexpr auto kCoreRnd = alchemy::Hsv::Deg(5.f, 0.99f, 0.91f);
-constexpr auto kRndHalo = kCoreRnd.WithV(0.85f).ToRgb();
-constexpr auto kSpark   = kCoreRnd.Shift(+24.f, -0.27f, +0.09f).ToRgb();
-static_assert(kRndHalo.r < kCoreRnd.ToRgb().r);
+/* Fluent accent helpers work at compile time (including RGB -> HSV -> RGB). */
+constexpr alchemy::Rgb kCoreRnd = {0xE8, 0x16, 0x02};
+constexpr auto kRndHalo = alchemy::Hsv::FromRgb(kCoreRnd).WithV(0.85f).ToRgb();
+constexpr auto kSpark =
+    alchemy::Hsv::FromRgb(kCoreRnd).Shift(+24.f, -0.27f, +0.09f).ToRgb();
+static_assert(Eq(alchemy::Hsv::FromRgb(kCoreRnd).ToRgb(), kCoreRnd));
+static_assert(Eq(alchemy::Hsv::FromRgb({0x00, 0x74, 0x98}).ToRgb(),
+                 {0x00, 0x74, 0x98}));
+static_assert(Eq(alchemy::Hsv::FromRgb({0x88, 0x20, 0xFF}).ToRgb(),
+                 {0x88, 0x20, 0xFF}));
+static_assert(Eq(alchemy::Hsv::FromRgb({0x00, 0x00, 0x00}).ToRgb(),
+                 {0x00, 0x00, 0x00}));
+static_assert(Eq(alchemy::Hsv::FromRgb({0xFF, 0xFF, 0xFF}).ToRgb(),
+                 {0xFF, 0xFF, 0xFF}));
+static_assert(kRndHalo.r < kCoreRnd.r);
 static_assert(kSpark.r == 255 && kSpark.g > kRndHalo.g && kSpark.b > kRndHalo.b);
 
 /* ── Runtime checks ─────────────────────────────────────────────────────── */
@@ -123,6 +133,25 @@ void TestEdgeRounding()
     CHECK(Eq(alchemy::LedPanel::Hsv(0.99999994f, 1.f, 1.f), {255, 0, 0}));
 }
 
+void TestRgbRoundTrip()
+{
+    /* Sampled grid across full 8-bit RGB cube must round-trip bit-exact. */
+    for (int r = 0; r <= 255; r += 17)
+    {
+        for (int g = 0; g <= 255; g += 17)
+        {
+            for (int b = 0; b <= 255; b += 17)
+            {
+                const alchemy::Rgb in{ static_cast<uint8_t>(r),
+                                       static_cast<uint8_t>(g),
+                                       static_cast<uint8_t>(b) };
+                const alchemy::Rgb out = alchemy::Hsv::FromRgb(in).ToRgb();
+                CHECK(Eq(out, in));
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -130,6 +159,7 @@ int main()
     TestHsvDegAndNormEquivalence();
     TestFluentDerivers();
     TestEdgeRounding();
+    TestRgbRoundTrip();
 
     if (failures > 0)
     {

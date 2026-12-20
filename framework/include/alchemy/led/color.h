@@ -7,9 +7,9 @@
  * and derive accent colors via `constexpr` HSV transforms with zero runtime
  * overhead:
  *
- *   constexpr auto kCoreRnd = alchemy::Hsv::Deg(5.f, 0.99f, 0.91f);
- *   constexpr auto kRndHalo = kCoreRnd.WithV(0.85f).ToRgb();
- *   constexpr auto kSpark   = kCoreRnd.Shift(+24.f, -0.27f, +0.09f).ToRgb();
+ *   constexpr alchemy::Rgb kCoreRnd = {0xE8, 0x16, 0x02};
+ *   constexpr auto kRndHalo = alchemy::Hsv::FromRgb(kCoreRnd).WithV(0.85f).ToRgb();
+ *   constexpr auto kSpark   = alchemy::Hsv::FromRgb(kCoreRnd).Shift(+24.f, -0.27f, +0.09f).ToRgb();
  */
 
 #pragma once
@@ -111,6 +111,30 @@ struct Hsv
         return { detail::Wrap01(h01) * 360.0f,
                  detail::Clamp01(sat),
                  detail::Clamp01(val) };
+    }
+
+    /** Convert an 8-bit RGB triplet to HSV (h in 0..360 deg, s/v in 0..1). */
+    static constexpr Hsv FromRgb(Rgb c)
+    {
+        const float r    = static_cast<float>(c.r) / 255.0f;
+        const float g    = static_cast<float>(c.g) / 255.0f;
+        const float b    = static_cast<float>(c.b) / 255.0f;
+        const float cmax = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+        const float cmin = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
+        const float d    = cmax - cmin;
+
+        float hue = 0.0f;
+        if (d > 0.0f)
+        {
+            if (cmax == r)
+                hue = 60.0f * ((g - b) / d);
+            else if (cmax == g)
+                hue = 60.0f * ((b - r) / d + 2.0f);
+            else
+                hue = 60.0f * ((r - g) / d + 4.0f);
+        }
+        const float sat = (cmax > 0.0f) ? (d / cmax) : 0.0f;
+        return Deg(hue, sat, cmax);
     }
 
     /** Return a copy shifted by @p dh_deg degrees, @p ds sat, @p dv val. */
