@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include "alchemy/hardware_types.h"
+#include "alchemy/led/color.h"
 #include "alchemy/led/led_strip.h"
 
 namespace alchemy {
@@ -47,8 +48,8 @@ class LedPanel
 
     /* ── Color types ─────────────────────────────────────────────────── */
 
-    /** Single 8-bit RGB triplet. */
-    struct Rgb { uint8_t r, g, b; };
+    /** Single 8-bit RGB triplet (alias of alchemy::Rgb). */
+    using Rgb = alchemy::Rgb;
 
     /** Button accent LED selector. */
     enum class ButtonLed : uint8_t { Bottom = 0, Top = 1 };
@@ -133,13 +134,29 @@ class LedPanel
     /* ── Static color helpers ────────────────────────────────────────── */
 
     /** Convert HSV (0..1 each) to RGB (0..255). H wraps; S/V are clamped. */
-    static Rgb Hsv(float h, float s, float v);
+    static constexpr Rgb Hsv(float h, float s, float v)
+    {
+        return detail::HsvUnitToRgb(h, s, v);
+    }
 
     /** Multiply each channel by k (0..1, clamped). */
-    static Rgb Scale(const Rgb& c, float k);
+    static constexpr Rgb Scale(const Rgb& c, float k)
+    {
+        const float ck = detail::Clamp01(k);
+        return { static_cast<uint8_t>(static_cast<float>(c.r) * ck + 0.5f),
+                 static_cast<uint8_t>(static_cast<float>(c.g) * ck + 0.5f),
+                 static_cast<uint8_t>(static_cast<float>(c.b) * ck + 0.5f) };
+    }
 
     /** Linear blend: t=0 → a, t=1 → b. */
-    static Rgb Mix(const Rgb& a, const Rgb& b, float t);
+    static constexpr Rgb Mix(const Rgb& a, const Rgb& b, float t)
+    {
+        const float ct = detail::Clamp01(t);
+        const float u  = 1.0f - ct;
+        return { static_cast<uint8_t>(static_cast<float>(a.r) * u + static_cast<float>(b.r) * ct + 0.5f),
+                 static_cast<uint8_t>(static_cast<float>(a.g) * u + static_cast<float>(b.g) * ct + 0.5f),
+                 static_cast<uint8_t>(static_cast<float>(a.b) * u + static_cast<float>(b.b) * ct + 0.5f) };
+    }
 
   private:
     ILedStrip*            strip_      = nullptr;
